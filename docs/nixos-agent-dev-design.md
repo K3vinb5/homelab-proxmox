@@ -6,7 +6,10 @@ ciphertext, scripts and Terraform wiring are committed and pushed on that branch
 pass source review, but a local Nix store integrity failure blocks the image
 artifact, so no valid target-side artifact exists and nothing has booted. A
 graphical desktop session for the agent is a **mandatory, currently unimplemented**
-requirement; its selected direction is §2a and no GUI runtime evidence exists.
+requirement: the selected direction is a standard lightweight **XFCE on X11** desktop
+(§2a), and no GUI runtime evidence exists. Secrets remain the current two-file
+implementation; the one-shared-identity, single-`secrets/secrets.json` target (§3) is
+specified but **not migrated**.
 `SPEC.md` holds the intended target, `STATUS.md` the executed state, `README.md` the
 ordered procedure. This document still exists so the next change implements a
 reviewed design instead of re-deriving one.
@@ -40,9 +43,9 @@ contains no commands to apply.
 | Image source | `proxmox_download_file` from cloud.debian.org | Local artifact upload via `proxmox_virtual_environment_file` — **HCL is committed WIP, no artifact** |
 | Guest configuration | cloud-init seed + one manual `apt-get install qemu-guest-agent` | NixOS flake in Git owns users, SSH, network, packages, services — **modules are committed WIP, never built** |
 | Terraform VM resource | `proxmox_virtual_environment_vm`, ovmf/q35, guards on | Same resource; Debian download and `initialization {}` removed — **HCL is committed WIP, never applied** |
-| Secrets source | `~/.config/proxmox/terraform.env` (0600) only | SOPS + age encrypted in Git for every consumer — **ciphertext exists, no deployed identity** |
+| Secrets source | `~/.config/proxmox/terraform.env` (0600) only | SOPS + age encrypted in Git: **one shared identity**, one flat `secrets/secrets.json`, private material in-repo under `secrets/private/` — **specified, not migrated** |
 | Default tools | None of them | OpenCode V2 (2.3.0) + T3 Code server (0.1.8) — **configured in source, never started** |
-| Agent GUI session | None | Xvfb + Openbox virtual X11 session with screenshot/input automation — **mandatory design, unimplemented** (§2a) |
+| Agent GUI session | None | **XFCE on X11** desktop with session bus and screenshot/input tooling — **mandatory design, unimplemented** (§2a) |
 | Deletion guards | `protection = true`, `prevent_destroy = true` | Unchanged until the reviewed A/B/C cutover |
 
 ## 1. Provisioning: prebuilt NixOS image, imported by Terraform
@@ -120,7 +123,7 @@ quarantined artifact may be promoted.
   `Add Environment -> SSH` pairing. Client authentication beyond loopback/SSH and
   migration of the current desktop settings remain open.
 
-## 2a. Graphical agent sandbox — mandatory
+## 2a. Graphical agent sandbox — mandatory, XFCE on X11
 
 **Requirement:** `agent-dev` is a *graphical* sandbox. The agent must be able to
 build applications and drive/test their GUIs itself over SSH — launch a GUI
@@ -130,57 +133,77 @@ optional later extra, and the system is not complete without runtime evidence of
 it. The user granted autonomy on the stack and asked for the lightest suitable
 option.
 
-**Selected:** a persistent virtual X11 session, not a full desktop environment.
+**Selected:** a standard lightweight **XFCE desktop on X11**, not a hand-assembled
+virtual X server.
 
 | Piece | Role |
 | --- | --- |
-| Xvfb | Supplies a real virtual X11 screen with no physical monitor |
-| Openbox | Lightweight window manager that manages application windows |
-| `xdotool` (or supported equivalent) | Standard X11 input automation: launch/focus windows, click, type, key events |
-| `maim` (or supported equivalent) | Non-blank screenshot capture of the virtual screen |
-| `x11vnc` (optional) | Human watch/control, bound to `127.0.0.1` only and reached through an SSH tunnel |
-| Session support | Only what the session needs, e.g. `dbus` and a managed `Xauthority` |
+| XFCE session on X11 | The desktop the agent operates: window manager, panel, and normal X11 clients |
+| Session bus (`dbus`) | Standard per-session message bus so desktop components and apps that require it behave normally |
+| Screenshot tool | Standard capture of the screen or a window into an artifact file |
+| Input automation | Standard X11 input tooling to launch/focus windows, click, type and send key events |
+| Remote access (optional) | Only over SSH or a loopback-bound service behind a tunnel; a LAN-exposed remote desktop listener is rejected |
 
-How it works: Xvfb provides a real virtual graphical screen without a physical
-monitor, Openbox manages app windows on it, and the agent — over SSH — starts apps
-on that display, clicks/types through X11 input automation, and captures
-screenshots of the result.
+Why XFCE: a conventional desktop gives a predictable window manager, a real session
+bus and standard tooling, which lowers agent confusion and application-compatibility
+risk compared with assembling a bare X server plus window manager by hand, while
+staying much lighter than KDE/Plasma. **No KDE/Plasma.**
 
-**Optional VNC:** a loopback-only `x11vnc` may be added so a human can watch or
-control the agent's screen through an SSH tunnel. A VNC service exposed on the LAN
-is explicitly **rejected**; if enabled it must listen on `127.0.0.1` only.
+**Replaces and rejects:** the previous Xvfb + Openbox + optional `x11vnc` direction,
+and RDP. Xvfb provides no normal desktop session and Openbox leaves session and
+application behaviour to be hand-wired — the confusion this decision removes.
 
-**Scope discipline:** include only necessary session support (dbus/Xauthority) and
-a small initial set of GUI test tools. Browsers and language/framework runtimes are
-added *as needed* through the NixOS configuration, never by ad-hoc installs inside
-the running guest.
+**Scope discipline:** include only the desktop, its session bus and a small initial
+set of GUI test tools. Browsers and language/framework runtimes are added *as needed*
+through the NixOS configuration, never by ad-hoc installs inside the running guest.
 
-**Replaces:** the earlier XFCE + RDP suggestion. No full desktop environment is
-selected; RDP and a full DE are rejected as unnecessary weight for an agent that
-only needs a virtual screen plus input and screenshots.
+**Implementation caveat:** exact NixOS display-manager, autologin/console, session
+and any remote-access wiring — and the concrete screenshot/input package names — must
+be verified against the pinned nixpkgs revision during implementation. This section
+records the selected direction only; no option names are asserted here, nothing is
+implemented, and no session exists today.
 
-**Implementation caveat:** exact NixOS option, package and service wiring must be
-verified against the pinned nixpkgs revision during implementation. This section
-records the selected direction only — no option names are asserted here, and none
-of it is implemented or running.
-
-## 3. Secrets source: SOPS + age
+## 3. Secrets source: SOPS + age, one shared identity, one encrypted file
 
 **Selected:** SOPS with age as the one encrypted-Git secrets source for all
 consumers ([SOPS age identities](https://getsops.io/docs/usage/identities/age/)).
 
-- Public age recipients for each consumer context live in `.sops.yaml` in Git.
-- One private age identity per consumer context, held **outside** Git, plus an
-  operator identity/recovery copy.
-- Encrypted credentials (tokens, private keys, passwords) are committed as
-  SOPS-encrypted values; plaintext non-secret provider settings stay in Git.
+- **One shared age identity** decrypts everything, and there is exactly one encrypted
+  payload: tracked `secrets/secrets.json`. It is deliberately **flat JSON**, so
+  `sops exec-env` can inject Terraform provider variables and `sops-nix` can consume
+  guest keys from the same file without conversion.
+- It holds all homelab provider credentials — initially Proxmox and Neuralwatt — and
+  later credentials are added there. Plaintext non-secret provider settings stay in
+  Git.
+- Only the **public** age recipient and the ciphertext are committed.
+- All local private/plaintext inputs live inside this repository under
+  `secrets/private/`, which must be Git-ignored — especially
+  `secrets/private/age-key.txt` — rather than in unrelated home-directory paths.
+  Creating that directory requires a `git check-ignore` proof.
 - Invariant: no plaintext secret in the Nix store, in cloud-init (the target has
   none), in Terraform state or plans, or in logs.
 
-Working-tree status: `.sops.yaml` and both ciphertext files (`secrets/terraform.env`,
-`secrets/agent-dev.yaml`) exist and pass `sops filestatus`; no private identity is
-committed. Nothing has been deployed to a guest, and the operator recovery copy is
-external and not yet independently backed up.
+Security tradeoff, stated plainly: one key plus the ciphertext unlocks every secret,
+including the Proxmox API token, so anyone who obtains the VM's key gets all of it.
+No per-consumer isolation remains. The user accepted that cost for simplicity and
+will back up the ignored private material separately.
+
+Target operator commands, once the migration exists:
+
+```sh
+SOPS_AGE_KEY_FILE=secrets/private/age-key.txt sops edit secrets/secrets.json
+SOPS_AGE_KEY_FILE=secrets/private/age-key.txt sops decrypt secrets/secrets.json
+```
+
+`sops decrypt` writes plaintext to the terminal — never log, paste or commit it.
+
+Current implementation, unchanged: `.sops.yaml` holds two public recipients (operator
+and `agent-dev`), ciphertext lives in `secrets/terraform.env` and
+`secrets/agent-dev.yaml`, both passing `sops filestatus`, and the private identities
+are external (`~/.config/sops/age/keys.txt`,
+`~/.config/homelab-proxmox/age/agent-dev.txt`). **No migration has happened**: neither
+`secrets/secrets.json` nor `secrets/private/` exists, the latter is not yet covered by
+an ignore rule, and the move needs a trusted SOPS binary plus a reviewed change.
 
 **Rejected:** `git-crypt`. It decrypts whole files transparently in the working
 tree, offers no per-recipient model for several consumers, and has no
@@ -191,8 +214,8 @@ checkout instead of a runtime-only path.
 
 | Consumer | Selected mechanism | Today |
 | --- | --- | --- |
-| Terraform CLI / Proxmox provider | `sops exec-env` injects decrypted values into the process environment ([SOPS advanced usage](https://getsops.io/docs/usage/advanced/)); provider auth stays environment-only, so the token never becomes HCL or state input | ciphertext `secrets/terraform.env` is committed WIP; the shell still sources `~/.config/proxmox/terraform.env` (0600) |
-| NixOS guest | `sops-nix` decrypts at activation into root-controlled `/run/secrets`, outside the Nix store ([sops-nix](https://github.com/Mic92/sops-nix)) | ciphertext exists; no identity deployed, `sops-nix` never activated |
+| Terraform CLI / Proxmox provider | `sops exec-env` on `secrets/secrets.json` injects decrypted values into the process environment ([SOPS advanced usage](https://getsops.io/docs/usage/advanced/)); provider auth stays environment-only, so the token never becomes HCL or state input | **Current:** ciphertext `secrets/terraform.env`; the shell still sources `~/.config/proxmox/terraform.env` (0600). `secrets/secrets.json` does not exist yet |
+| NixOS guest | `sops-nix` decrypts the same `secrets/secrets.json` at activation into root-controlled `/run/secrets`, outside the Nix store ([sops-nix](https://github.com/Mic92/sops-nix)); the identity is the shared one | **Current:** ciphertext `secrets/agent-dev.yaml`; no identity deployed, `sops-nix` never activated |
 | Standalone container VMs (future) | Root-only runtime secret files written from decrypted values, or Compose `secrets:` / Podman secrets ([Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/)) | no container VM exists |
 | Kubernetes (only if later selected) | Supported GitOps SOPS decryption, e.g. Flux `decryption` with SOPS/age ([Flux SOPS](https://fluxcd.io/flux/guides/mozilla-sops/)) | not adopted, not planned now |
 
@@ -200,18 +223,23 @@ No Flux or other distribution tooling is adopted by this design. Kubernetes is
 listed only so the secrets source is not designed into a corner if it is ever
 chosen.
 
-## 5. Age-key bootstrap to a new guest
+## 5. Shared age-key bootstrap to a new guest
 
 This is **automation, not a manual per-rebuild step**, and it is the piece that
 makes a zero-touch rebuild claim honest.
 
 1. The pinned image boots with SSH, the `agent` user and no secrets inside it.
-2. A delivery script pushes the guest's dedicated age identity over an SSH
-   session's stdin (write to a root-owned, 0600 path such as
-   `/var/lib/sops-nix/key.txt`) — scripted, never echoed, never a copy-paste
-   operator step.
-3. Code-driven `nixos-rebuild switch` / service activation then runs, which
-   decrypts from that key and produces provider-ready services.
+2. A delivery script pushes the **shared** age identity — the same one held locally at
+   `secrets/private/age-key.txt` — over an SSH session's stdin into a root-owned, 0600
+   path such as `/var/lib/sops-nix/key.txt`. Scripted, never echoed, never a
+   copy-paste operator step.
+3. Code-driven `nixos-rebuild switch` / service activation then runs, which decrypts
+   `secrets/secrets.json` with that key and produces provider-ready services.
+
+Accepted consequence of one shared identity: the guest key unlocks **every** secret in
+`secrets/secrets.json`, including the Proxmox credentials, so a compromised sandbox VM
+exposes the whole homelab credential set. A guest rebuild gets no narrower key;
+rotating means re-encrypting the single file for the new public recipient.
 
 Forbidden destinations for the key or any secret value: Terraform resources or
 state, cloud-init, the Nix store, process arguments, logs, plaintext Git.
@@ -225,8 +253,8 @@ desktop `Add Environment -> SSH` pairing; later rebuilds pair automatically over
 SSH.
 
 Genuinely external inputs that stay human-held: the initial secret values and the
-operator recovery key. Their origin, storage, use order and recovery procedure are
-documented in `README.md`; their values are never committed.
+shared private age identity. Their origin, storage, use order and recovery procedure
+are documented in `README.md`; their values are never committed.
 
 **Honest limit:** a provider OAuth flow that requires a human browser cannot meet a
 zero-touch rebuild. Either the provider supports API-key/environment auth (prefer
@@ -271,12 +299,12 @@ Runtime: UEFI boot; MAC-matched `192.168.1.211/24`; SSH login as `agent` with th
 dedicated key; `qemu-guest-agent` visible to the Proxmox API; scripted age-key
 injection completed with no secret in plan, state or logs.
 
-GUI (mandatory, no evidence today): the virtual X11 session is active as `agent`;
-a simple GUI application launches on it; a harmless synthesized input (e.g. a click
-or keystroke) produces an observable effect; a screenshot artifact is captured and
-is non-blank; optional `x11vnc`, if enabled, listens on loopback only; and both a
-session/service restart and an idempotent Nix redeploy retain the declared GUI
-configuration.
+GUI (mandatory, no evidence today): the XFCE on X11 session is active as `agent`
+with its session bus; a simple GUI application launches on it; a harmless synthesized
+input (e.g. a click or keystroke) produces an observable effect; a screenshot artifact
+is captured and is non-blank; any remote-access path is loopback-only or
+SSH-tunnelled; and both a session/service restart and an idempotent Nix redeploy
+retain the declared GUI configuration.
 
 Services: T3 `serve` and OpenCode active, plus one provider-authenticated live
 check. Convergence: a second identical run changes nothing.
@@ -299,9 +327,13 @@ Debian fallback and no preservation of the current guest.
 - Actual `sops-nix` activation on this image; end-to-end scripted key delivery.
 - T3/OpenCode service start, client authentication beyond loopback/SSH, and
   migration of current desktop settings.
-- Graphical sandbox: Xvfb/Openbox session, `xdotool`/`maim` behaviour, screenshot
-  quality, optional loopback `x11vnc`, and persistence across restart/redeploy —
-  all unimplemented, no runtime evidence exists.
+- Graphical sandbox: XFCE on X11 session and session bus, screenshot/input tooling,
+  display-manager/autologin and remote-access wiring, screenshot quality, and
+  persistence across restart/redeploy — all unimplemented, no runtime evidence
+  exists. Xvfb + Openbox + `x11vnc` are rejected options.
+- Secrets consolidation: `secrets/secrets.json` does not exist, no one-shared-identity
+  migration has run, `secrets/private/` is not created or Git-ignored yet, and
+  `sops-nix` consuming a flat JSON file is unverified.
 - Per-provider OAuth versus API-key/environment readiness.
 - Zero-touch rebuild: not yet demonstrated.
 - Host storage integrity: the local Nix store mismatch is unresolved, and no

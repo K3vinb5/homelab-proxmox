@@ -5,12 +5,15 @@ Last executed: 2026-11-25. Machine: desktop → Proxmox VE 9.2.41 `pve` at
 
 Current target: a **NixOS graphical agent sandbox** on `agent-dev`, configured from
 Git, with T3 Code server + OpenCode V2 by default, SOPS-based secrets, and a
-**mandatory** virtual X11 desktop the agent can drive over SSH (Xvfb + Openbox with
-screenshot/input automation). That target exists as **committed WIP source on
+**mandatory** graphical desktop the agent can drive over SSH (**XFCE on X11**, with
+standard screenshot/input tooling). That target exists as **committed WIP source on
 `nixos-agent-dev-wip`, unapplied**: source review and static checks pass, but a
 local Nix store integrity failure blocks the image artifact, so no valid target-side
 artifact has been produced, applied or booted. **The GUI requirement is mandatory
 and unimplemented; no GUI runtime evidence exists.**
+Secrets are also still the current two-file implementation; the target **one shared
+age identity + one encrypted `secrets/secrets.json`** layout is specified but not
+migrated.
 This file records what was actually executed and verified, and separates that from
 source-only acceptance. Terraform files live in `terraform/` and every command runs
 from the repository root as `terraform -chdir=terraform ...`.
@@ -99,7 +102,11 @@ artifact they pinned was quarantined. The required three-apply cutover (A/B/C) i
 documented in `README.md`; none of it has been executed. There was no direct API
 write and no state surgery.
 
-## 2026-11-25 — Graphical sandbox requirement recorded (documentation only)
+## 2026-11-25 — Graphical sandbox requirement recorded (documentation only, superseded)
+
+**Superseded by the decision update below:** the Xvfb + Openbox + `x11vnc` direction
+recorded in this section no longer applies; XFCE on X11 is the selected target. The
+section is kept as history of when the requirement became mandatory.
 
 No code, Nix store/artifact, Terraform, VM or Proxmox change. Only `SPEC.md`,
 `STATUS.md`, `README.md` and `docs/nixos-agent-dev-design.md` were updated, to record
@@ -124,6 +131,50 @@ a requirement the user has now made explicit.
   implementation. Static/build work remains blocked by the previously documented
   desktop Nix store integrity failure (evidence 12–13); no GUI runtime evidence
   exists. The current live VM was not inspected for this change.
+
+| Command | Exit | Result |
+| --- | --- | --- |
+| `git diff --check` | 0 | no whitespace errors (docs only) |
+
+## 2026-11-25 — Authoritative decisions updated: one-key secrets and XFCE (documentation only)
+
+Documentation-only change on `nixos-agent-dev-wip`; no Nix, secrets, script,
+Terraform or guest change, and nothing ran against Proxmox or the VM. The user's new
+decisions supersede the earlier per-context-identity and Xvfb/Openbox design.
+
+- **Secrets: ONE shared age identity, ONE encrypted file.** Target layout is tracked
+  ciphertext `secrets/secrets.json` — flat JSON so `sops exec-env` can inject
+  Terraform provider variables and `sops-nix` can consume guest keys — holding every
+  homelab provider credential, initially Proxmox and Neuralwatt. Only public
+  recipient metadata and ciphertext are committed. Local private/plaintext material
+  is consolidated in-repo under Git-ignored `secrets/private/`, especially
+  `secrets/private/age-key.txt`; the user will back that material up separately.
+  Stated tradeoff: one shared key means anyone who obtains the VM key plus the
+  ciphertext can decrypt every secret, including Proxmox credentials; the user
+  prioritises simplicity.
+- **Local inputs belong in the repository.** Project secrets/config inputs must be
+  discoverable inside the repo rather than scattered in home-directory paths;
+  non-secret configuration stays ordinary committed code/inventory; private material
+  stays uncommitted under `secrets/private/` and needs explicit `git check-ignore`
+  proof. Unrelated desktop application config is not touched or migrated.
+- **GUI: XFCE on X11 replaces Xvfb + Openbox.** A standard lightweight XFCE desktop
+  with a normal session and session bus plus standard screenshot/input tools is
+  selected to reduce agent confusion and application-compatibility risk; no
+  KDE/Plasma. Xvfb/Openbox/`x11vnc` are rejected. Exact display-manager,
+  autologin/console and remote-access Nix wiring must be verified against the pinned
+  nixpkgs before implementation; no option name is asserted and no session is claimed
+  to exist. The mandatory GUI acceptance tests are unchanged: launch an app,
+  synthesize input and observe its effect, capture a non-blank screenshot, standard
+  desktop session active as `agent`, plus restart/idempotency evidence.
+- **Not implemented, and not claimed:** neither the one-key/single-file consolidation
+  nor the XFCE desktop exists in source or on the VM. The current implementation is
+  still `secrets/terraform.env` + `secrets/agent-dev.yaml` with external key paths;
+  `secrets/secrets.json` does not exist, no migration ran, and `secrets/private/` is
+  neither created nor Git-ignored (`git check-ignore` reports it unignored today).
+- **Storage blocker unchanged and separate:** read-only host storage diagnostics are
+  being executed in a separate assignment. No result exists here, no hardware failure
+  is proven, no store deletion/memtest/`fsck`/reboot is approved, and no image
+  artifact can be built.
 
 | Command | Exit | Result |
 | --- | --- | --- |
@@ -227,15 +278,19 @@ now exists as committed WIP on `nixos-agent-dev-wip` where noted:
   `t3 serve`, with T3's OpenCode driver so OpenCode owns provider credentials — is in
   `docs/nixos-agent-dev-design.md` §2. The committed WIP source specifies loopback
   `t3 serve` on 3773 and a managed policy; runtime remains unverified.
-- A graphical agent sandbox is **mandatory** (`SPEC.md` D9, design §2a): Xvfb virtual
-  X11 screen + Openbox window manager, `xdotool`-style input, `maim`-style
-  screenshots, optional loopback-only `x11vnc`; no full DE, RDP rejected. Design
-  only — unimplemented, no runtime evidence.
+- A graphical agent sandbox is **mandatory** (`SPEC.md` D9, design §2a): a standard
+  lightweight **XFCE desktop on X11** with its session bus and standard
+  screenshot/input tools; no KDE/Plasma; exact display-manager/autologin/
+  remote-access wiring unverified. Design only — unimplemented, no runtime evidence.
+  Xvfb + Openbox + `x11vnc` and RDP are rejected.
 - SOPS + age is the **selected** common encrypted-Git secrets source (not
   `git-crypt`), scoped beyond the guest to Terraform provider credentials and future
-  container/Kubernetes VMs. Per-platform delivery and the scripted age-key bootstrap
-  are specified in `docs/nixos-agent-dev-design.md` §4–§5, exist partly in WIP
-  source committed on `nixos-agent-dev-wip`, and are not deployed.
+  container/Kubernetes VMs. Target: **one shared age identity**, one flat
+  `secrets/secrets.json`, and private material consolidated in-repo under
+  `secrets/private/`. Per-platform delivery and the scripted key bootstrap are
+  specified in `docs/nixos-agent-dev-design.md` §3–§5. The committed WIP source still
+  holds the older `secrets/terraform.env` + `secrets/agent-dev.yaml` two-file layout;
+  nothing is migrated or deployed.
 - Local Terraform backend/state remains; remote backend and locking are deferred.
   No hardening pass: `required_version`, `ignore_changes`, provider
   privileges/TLS, CI, and scanners are unchanged.
@@ -327,11 +382,13 @@ arguments and connected on the first attempt of the retry
   local Nix store
   integrity failure blocks the image. The project is not yet rebuildable to the
   intended state (`README.md` "Fresh-start procedure", steps 5–7).
-- **GUI sandbox is mandatory and unimplemented**: no Xvfb/Openbox session,
-  `xdotool`/`maim` tooling or `x11vnc` exists in the configuration, and no runtime
-  evidence (launch, input effect, non-blank screenshot, restart/redeploy retention)
-  has been produced. Blocks completion independently of the artifact blocker; the
-  exact NixOS wiring is unverified.
+- **GUI sandbox is mandatory and unimplemented**: **XFCE on X11** is the selected
+  target (normal session + session bus, standard screenshot/input tools; no
+  KDE/Plasma), but no XFCE desktop, display-manager/autologin wiring or
+  screenshot/input tooling exists in the configuration, and no runtime evidence
+  (launch, input effect, non-blank screenshot, restart/redeploy retention) has been
+  produced. Blocks completion independently of the artifact blocker; the exact NixOS
+  wiring is unverified. Xvfb + Openbox + `x11vnc` are rejected options.
 - **Host storage integrity blocks the build**: quarantined qcow2, unrelated NAR
   mismatches and an `hwdb.bin` failure in the clean build. Diagnosis is read-only and
   incomplete; no hardware failure is proven, and no store deletion, memtest, `fsck`
@@ -340,17 +397,23 @@ arguments and connected on the first attempt of the retry
   `t3 serve` (loopback 3773, managed policy, OpenCode driver) and pinned OpenCode
   2.3.0 config pass static checks, including the T3 `policy check`. No service has
   started, no guest has booted, and no provider-authenticated request has run.
-- **Secrets: ciphertext exists, no deployed path**: SOPS + age remains the selected
-  common encrypted-Git source (chosen over `git-crypt`). `.sops.yaml` and both
-  ciphertext files pass `sops filestatus`, but no private identity is committed, no
-  identity has been installed on a guest, and initial values are still external.
-  Terraform sensitive variables/arguments are still plaintext in local state, so
-  provider credentials stay in the process environment.
+- **Secrets: two-file implementation; one-key/single-file is specified, not
+  migrated**: SOPS + age remains the selected common encrypted-Git source (chosen
+  over `git-crypt`). Today `.sops.yaml`, `secrets/terraform.env` and
+  `secrets/agent-dev.yaml` pass `sops filestatus`, private identities stay external,
+  no identity has been installed on a guest, and initial values are external. The
+  target is **one shared age identity** plus one flat `secrets/secrets.json` with
+  private material in Git-ignored `secrets/private/`; that file does not exist, the
+  migration needs a trusted SOPS binary and a reviewed change, and no ignore rule
+  covers `secrets/private/age-key.txt` today. Terraform sensitive
+  variables/arguments are still plaintext in local state, so provider credentials
+  stay in the process environment.
 - **Manual/external rebuild gaps, not solved**: local desktop toolchain installation
-  and initial secret generation are not codified; the private age recovery copy is
-  external and not yet independently backed up; the one-time T3 desktop
-  `Add Environment -> SSH` pairing is manual, and rebuild host-key trust is TOFU
-  (`--replace-host-key` for a reused address).
+  and initial secret generation are not codified; the shared private age identity is
+  not yet at the specified in-repo path `secrets/private/age-key.txt` and is not
+  independently backed up (the user plans a separate backup of that ignored material);
+  the one-time T3 desktop `Add Environment -> SSH` pairing is manual, and rebuild
+  host-key trust is TOFU (`--replace-host-key` for a reused address).
 - **No zero-touch rebuild has been demonstrated**: `tools/bootstrap-agent-dev.sh`
   implements the scripted SSH-stdin age-key delivery and full switch, but it has
   never been executed against a guest. Provider OAuth flows needing a human still

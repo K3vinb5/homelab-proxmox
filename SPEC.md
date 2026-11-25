@@ -6,7 +6,9 @@ implementation is **committed work in progress on branch `nixos-agent-dev-wip`,
 unapplied**: source review and static checks pass, but no image artifact can be
 built because of a local Nix store integrity failure, so nothing target-side has run
 on the VM. A **graphical sandbox is a mandatory target requirement and is
-unimplemented** (D9); no GUI runtime evidence exists.
+unimplemented** (D9, now XFCE on X11); no GUI runtime evidence exists.
+Secrets are also still the two-file implementation: the one-shared-identity,
+single-`secrets/secrets.json` target (D5) is specified but not migrated.
 Executed evidence, verified facts and open gaps are in `STATUS.md`; the ordered
 rebuild procedure is in `README.md`.
 
@@ -47,7 +49,9 @@ Committed and pushed on branch `nixos-agent-dev-wip`, and **not applied to any V
 - `inventory/agent-dev.json` + `inventory/agent-dev.pub` are the shared non-secret
   guest facts read by both NixOS and Terraform.
 - `.sops.yaml` plus ciphertext `secrets/terraform.env` (operator-only) and
-  `secrets/agent-dev.yaml` (operator + guest recipient).
+  `secrets/agent-dev.yaml` (operator + guest recipient). These two files are the
+  current implementation; the target (D5) replaces them with one shared identity and
+  one `secrets/secrets.json`.
 - Guest modules: base system, OpenCode V2 configuration (pinned package 2.3.0,
   model `neuralwatt/mimo-v2.6-pro`) and T3 Code headless `t3 serve` bound to
   `127.0.0.1:3773` with a managed policy.
@@ -124,25 +128,58 @@ change. The initial cutover therefore uses the reviewed A/B/C sequence in
 replacement is applied only from an inspected saved `-replace` plan, and the
 guards are restored before the final no-change plan.
 
-### D5 — Selected secrets design: SOPS + age as the common encrypted-Git source
+### D5 — Selected secrets design: SOPS + age, one shared identity, one encrypted file
 
-(Selected; implementation committed on `nixos-agent-dev-wip`, not deployed.)
+(Selected and specified. **Not implemented**: the committed WIP source still uses the
+older two-recipient, two-file layout, described at the end of this decision.)
 
-Selected design for secrets, chosen over `git-crypt`:
+Chosen over `git-crypt`, which decrypts whole files transparently — pushing plaintext
+toward the Nix store and the checkout — and has no activation-time delivery:
 
 - Encrypted credentials (tokens, private keys, passwords) are committed to Git as
-  SOPS-encrypted files, as the single common source across consumers.
+  SOPS-encrypted values, as the single common source across consumers.
+- **One shared age identity** decrypts everything, and there is exactly one encrypted
+  payload: tracked `secrets/secrets.json`. It is deliberately **flat JSON** so both
+  `sops exec-env` (Terraform provider variables) and `sops-nix` (guest keys) can
+  consume it without a format conversion. It initially holds the Proxmox and
+  Neuralwatt provider credentials, and later homelab credentials go there too.
+- Only the **public** recipient metadata (`.sops.yaml`) and the ciphertext are
+  committed.
+- All local private and plaintext inputs are consolidated inside this repository
+  under `secrets/private/`, which must be Git-ignored — especially
+  `secrets/private/age-key.txt`. A project secret or config input should not live in
+  an unrelated home-directory path.
 - Non-secret provider settings (endpoints, model names, feature flags, service
-  enablement) live in plaintext Git configuration.
+  enablement) stay plaintext Git configuration/inventory.
 - Plaintext secrets must never appear in the Nix store, in `cloud-init`, in
   Terraform state, or in logs — a requirement on the design, not a current property.
-- Delivery is platform-specific (see `docs/nixos-agent-dev-design.md` §4);
+- Delivery remains platform-specific (see `docs/nixos-agent-dev-design.md` §4);
   `sops-nix` is only the NixOS path.
 
-`git-crypt` is rejected as the candidate: it decrypts whole files transparently,
-which encourages secrets flowing into the Nix store, and it offers no per-key
-recipient workflow suited to several consumers (desktop operator, Terraform, NixOS
-guests, containers, Kubernetes) rather than one guest.
+Security tradeoff, stated plainly: with one shared identity, anyone who obtains the
+VM's age key **and** the ciphertext can decrypt every secret in the file, including
+the Proxmox API token. No per-consumer compartmentalisation remains. The user chose
+that loss of isolation in exchange for simplicity. The ignored private material is
+also the only copy until the user backs it up outside the repository.
+
+Target operator commands, once the migration exists (the identity path is in-repo):
+
+```sh
+SOPS_AGE_KEY_FILE=secrets/private/age-key.txt sops edit secrets/secrets.json
+SOPS_AGE_KEY_FILE=secrets/private/age-key.txt sops decrypt secrets/secrets.json
+```
+
+`sops decrypt` prints plaintext to the terminal: treat its output as a secret and
+never paste or log it.
+
+Current implementation, unchanged as of this decision: `.sops.yaml` holds two public
+recipients (operator and `agent-dev`), ciphertext lives in `secrets/terraform.env`
+(operator-only) and `secrets/agent-dev.yaml` (operator + guest), both pass
+`sops filestatus`, and the private identities are external
+(`~/.config/sops/age/keys.txt`, `~/.config/homelab-proxmox/age/agent-dev.txt`).
+**No migration to the single file or the in-repo key path has happened.** It needs a
+trusted SOPS binary and a reviewed migration, and `secrets/private/` neither exists
+nor is covered by an ignore rule today.
 
 Scope is cross-platform, not guest-specific. The same encrypted-Git source must
 serve every consumer in this project. The per-consumer delivery mechanism is
@@ -159,17 +196,6 @@ of resource arguments wherever possible; provider credentials should preferably 
 supplied through the process environment (never as variables that become
 resource/state inputs). `sensitive = true` on an output redacts CLI text only — it
 does not remove the value from state.
-
-Status: **selected, and implemented in committed WIP source on
-`nixos-agent-dev-wip` — not deployed.** The
-age identity bootstrap and recovery mechanism is specified as a scripted SSH-stdin
-delivery plus an operator-held recovery identity (`docs/nixos-agent-dev-design.md`
-§5). `.sops.yaml` and the two ciphertext files are committed on `nixos-agent-dev-wip`
-and pass `sops filestatus`; no private identity is committed. Initial secret values
-and the recovery key remain external, human-held inputs with a documented
-procedure and no committed values, and the recovery copy is not yet independently
-backed up. Do not read this as approval to deploy secrets, change credentials, or pick
-container/Kubernetes tooling.
 
 ### D6 — Terraform backend stays local for now
 
@@ -198,7 +224,7 @@ encrypted. The committed WIP implementation selects loopback `t3 serve` on
 `127.0.0.1:3773` plus a managed policy (design §2); those units, ports and exposure
 are static source, not runtime-verified behaviour.
 
-### D9 — Graphical agent sandbox is a hard requirement (Xvfb + Openbox, no full DE)
+### D9 — Graphical agent sandbox is a hard requirement (XFCE on X11)
 
 `agent-dev` must be a graphical sandbox: the agent has to build applications and
 drive/test their GUIs itself, over SSH, by launching apps, synthesizing input and
@@ -206,19 +232,19 @@ capturing screenshots. This is a mandatory acceptance requirement of the target,
 not an optional later extra; the system cannot be called complete without runtime
 GUI evidence.
 
-Selected direction, chosen as the lightest suitable stack (design §2a): a
-persistent virtual X11 session from **Xvfb**, with **Openbox** as the window
-manager, standard X11 input automation (`xdotool` or supported equivalent),
-screenshot capture (`maim` or supported equivalent), and only the session support
-it needs (e.g. `dbus`, `Xauthority`). Browsers and framework runtimes are
-added as needed through Nix, never by ad-hoc in-guest installs. An optional
-**`x11vnc`** lets a human watch/control through an SSH tunnel and must bind to
-`127.0.0.1` only; a LAN-exposed VNC service is rejected.
+Selected direction (design §2a): a standard lightweight **XFCE desktop on X11** — the
+normal XFCE session with its session bus, plus standard screenshot and input tools.
+A conventional desktop is chosen over a hand-assembled virtual X server because it
+reduces agent confusion and application-compatibility risk. **No KDE/Plasma.**
+Browsers and framework runtimes are added as needed through Nix, never by ad-hoc
+in-guest installs. Any remote-access path must remain loopback-only or SSH-tunnelled;
+a LAN-exposed remote desktop service is rejected.
 
-This replaces the earlier XFCE + RDP suggestion; no full desktop environment and no
-RDP are selected. Exact NixOS option/package/service wiring must be verified
-against the pinned nixpkgs revision during implementation. **Nothing is implemented
-today and no GUI runtime evidence exists.**
+Rejected: the previous Xvfb + Openbox + optional `x11vnc` virtual-screen approach,
+and RDP. Exact NixOS display-manager, autologin/console, session and remote-access
+wiring must be verified against the pinned nixpkgs revision during implementation; no
+option names are asserted here. **Nothing is implemented today and no GUI runtime
+evidence exists.**
 
 ## Base guest configuration (target)
 
@@ -295,11 +321,12 @@ runtime-only and cannot be satisfied statically.
 - T3 Code server and OpenCode V2 are installed by default with their non-secret
   provider configuration present; no plaintext secret exists in the Nix store,
   state, `cloud-init`, or logs.
-- **GUI runtime evidence (mandatory, none exists today)**: the virtual X11 session
-  is active as `agent`; a simple GUI application launches; a harmless synthesized
-  input produces an observable effect; a captured screenshot artifact is non-blank;
-  optional `x11vnc`, if enabled, listens on loopback only; and a session/service
-  restart plus an idempotent Nix redeploy retain the declared GUI configuration.
+- **GUI runtime evidence (mandatory, none exists today)**: the XFCE on X11 session is
+  active as `agent` with its session bus; a simple GUI application launches on that
+  display; a harmless synthesized input produces an observable effect; a captured
+  screenshot artifact is non-blank; any remote-access path is loopback-only or
+  SSH-tunnelled; and a session/service restart plus an idempotent Nix redeploy retain
+  the declared GUI configuration.
 - The one-time desktop `Add Environment -> SSH` pairing to `agent@192.168.1.211` is
   done; later rebuild pairing is automatic over SSH.
 - A destroy plan is still rejected by the lifecycle policy.
