@@ -3,10 +3,11 @@
 Status: **design record, now backed by committed WIP source on branch
 `nixos-agent-dev-wip`; nothing is applied.** The flake, guest modules, SOPS
 ciphertext, scripts and Terraform wiring are committed and pushed on that branch and
-pass source review, but a local Nix store integrity failure blocks the image
-artifact, so no valid target-side artifact exists and nothing has booted. A
-graphical desktop session for the agent is a **mandatory, currently unimplemented**
-requirement: the selected direction is a standard lightweight **XFCE on X11** desktop
+pass source review, but an unresolved local storage read fault (intermittent wrong
+bytes on full-file reads) blocks the image artifact, so no valid target-side artifact
+exists and nothing has booted. A graphical desktop session for the agent is a
+**mandatory, currently unimplemented** requirement: the selected direction is a
+standard lightweight **XFCE on X11** desktop
 (§2a), and no GUI runtime evidence exists. Secrets remain the current two-file
 implementation; the one-shared-identity, single-`secrets/secrets.json` target (§3) is
 specified but **not migrated**.
@@ -26,12 +27,14 @@ contains no commands to apply.
   `shellcheck`, SOPS `filestatus` and `git diff --check` pass; the T3 managed-policy
   check passed; the pinned OpenCode 2.3.0 accepts the generated config and reports
   model id `neuralwatt/mimo-v2.6-pro`.
-- **Build BLOCKED**: the local Nix store returns content that does not match its
-  registered NAR hash; the previous qcow2 is quarantined and the corrected clean
-  build failed on `hwdb.bin`. Read-only host diagnostics are complete (evidence
-  12–14): SMART and kernel logs show no failing-NVMe evidence, but silent
-  corruption, RAM/IMC faults and unlogged ext4 damage are not excluded, so no build
-  should be attempted yet (`STATUS.md`).
+- **Build BLOCKED**: full-file reads on the build host intermittently return content
+  that does not match its registered NAR hash; the previous qcow2 is quarantined and
+  the corrected clean build failed on `hwdb.bin`. The evidence-15 recheck found the
+  store paths now match their registration, so the content is intact and the fault is
+  at the read layer, still unexplained. Read-only host diagnostics are complete
+  (evidence 12–15): SMART and kernel logs show no failing-NVMe evidence, but RAM/IMC/
+  PCIe faults and unlogged ext4 damage are not excluded, so no build should be
+  attempted yet (`STATUS.md`).
 - **Runtime UNAPPLIED**: no Proxmox or guest change, no boot, no T3/OpenCode
   service. The live VM is still Debian.
 - **Cutover**: the three-apply A/B/C sequence is in `README.md`; none of it has been
@@ -61,7 +64,7 @@ import it.
   [`nixos-rebuild build-image`](https://nixos.org/manual/nixos/stable/#sec-image-nixos-rebuild-build-image)).
   The committed WIP implementation uses
   `nixosConfigurations.agent-dev-image.config.system.build.images.qemu-efi`; the
-  build itself is blocked by host store integrity, not by source selection.
+  build itself is blocked by host storage read faults, not by source selection.
 - The built artifact is checksummed and uploaded from a local path with
   `proxmox_virtual_environment_file` (checksum fields, `import` content on `local`)
   ([provider file docs](https://github.com/bpg/terraform-provider-proxmox/blob/v0.123.1/docs/resources/virtual_environment_file.md)),

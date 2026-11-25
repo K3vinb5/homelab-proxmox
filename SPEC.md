@@ -4,9 +4,10 @@ Status: this file specifies the **intended target**. Only a transitional Debian
 VM is applied today — see "Target versus current implementation". The NixOS
 implementation is **committed work in progress on branch `nixos-agent-dev-wip`,
 unapplied**: source review and static checks pass, but no image artifact can be
-built because of a local Nix store integrity failure, so nothing target-side has run
-on the VM. A **graphical sandbox is a mandatory target requirement and is
-unimplemented** (D9, now XFCE on X11); no GUI runtime evidence exists.
+built because of an unresolved local storage read fault that intermittently returns
+wrong bytes on full-file reads, so nothing target-side has run on the VM. A
+**graphical sandbox is a mandatory target requirement and is unimplemented**
+(D9, now XFCE on X11); no GUI runtime evidence exists.
 Secrets are also still the two-file implementation: the one-shared-identity,
 single-`secrets/secrets.json` target (D5) is specified but not migrated.
 Executed evidence, verified facts and open gaps are in `STATUS.md`; the ordered
@@ -67,8 +68,9 @@ Acceptance is deliberately split, and the split is binding:
   tools scope after corrections; `nix fmt --check`, `nix flake check`, `bash -n`,
   `shellcheck`, SOPS `filestatus` and `git diff --check` pass; the T3 managed-policy
   check passed; the pinned OpenCode 2.3.0 accepts the generated config.
-- **Artifact/build — BLOCKED**: local Nix store integrity failure. No valid image
-  artifact exists; the previous one is quarantined (see `STATUS.md`, evidence 12).
+- **Artifact/build — BLOCKED**: unresolved local storage read fault (the store
+  content itself is intact). No valid image artifact exists; the previous one is
+  quarantined (see `STATUS.md`, evidence 12 and 15).
 - **Target/runtime — UNAPPLIED**: no Proxmox change, no replacement, no boot. The
   live guest is still Debian. This project is **not** fully rebuildable.
 

@@ -7,16 +7,64 @@ Current target: a **NixOS graphical agent sandbox** on `agent-dev`, configured f
 Git, with T3 Code server + OpenCode V2 by default, SOPS-based secrets, and a
 **mandatory** graphical desktop the agent can drive over SSH (**XFCE on X11**, with
 standard screenshot/input tooling). That target exists as **committed WIP source on
-`nixos-agent-dev-wip`, unapplied**: source review and static checks pass, but a
-local Nix store integrity failure blocks the image artifact, so no valid target-side
-artifact has been produced, applied or booted. **The GUI requirement is mandatory
-and unimplemented; no GUI runtime evidence exists.**
+`nixos-agent-dev-wip`, unapplied**: source review and static checks pass, but an
+unresolved local storage read fault makes full-file store reads intermittently
+return wrong bytes, so no valid target-side artifact has been produced, applied
+or booted. **The GUI requirement is mandatory and unimplemented; no GUI runtime
+evidence exists.**
 Secrets are also still the current two-file implementation; the target **one shared
 age identity + one encrypted `secrets/secrets.json`** layout is specified but not
 migrated.
 This file records what was actually executed and verified, and separates that from
 source-only acceptance. Terraform files live in `terraform/` and every command runs
 from the repository root as `terraform -chdir=terraform ...`.
+
+## 2026-11-25 — Store recheck: content intact, reads unreliable (read-only)
+
+Bounded, read-only recheck on `nixos-agent-dev-wip`; no Nix, Terraform, VM, guest or
+secret change, and **no build was run**. Evidence 15.
+
+- **Both paths now match their registered NAR hash.** `hwdb.bin` (inode 27834286,
+  file size 13,880,418, `ctime` 17:08:25 unchanged, not re-registered) has
+  `nix hash path` = `sha256-oPMOSlOifMYE39ofOoHoKFGgd5NvnXsWoWb0zRukp9g=` = registered
+  `narHash`, and its raw SHA256 `f5f74e6d…` agreed across two `sha256sum` reads and
+  `openssl dgst -sha256`. The quarantined image directory (`08dd…`) matched its
+  registered `narHash` `sha256-j6K1Jq2v2S5bnbAoML0k2OSjpkFWEJOhm4yUT9jp0Is=` and
+  `narSize` 7,209,223,000 by **two independent NAR serialisations**
+  (`nix hash path` and `nix-store --dump | sha256sum`), with `registrationTime`
+  17:21:15Z unchanged since the build.
+- **The read layer is still unreliable, and the earlier mismatch stays unexplained.**
+  The same image inode (qcow2 inode 3848380, `ctime`/`mtime`/size/mode/links frozen,
+  no writer holding either path open) has produced **six different raw SHA256
+  values** this session: `21d2bc44` (build sidecar, 17:21), `b6961af6` (17:38),
+  `d13e4b4a` (17:52), `510490ea` (17:57), and `2e26b55a` (18:05 and 18:07, stable
+  within each invocation). Because a NAR hash determines the content and both
+  serialisations equal the registration, the stored bytes are the original ones and
+  every other raw value came from a bad read. Candidate causes — DRAM, NVMe/PCIe read
+  path, CPU/cache, or a kernel-level fault — are none excluded.
+- **Interpretation: intact store, unresolved read fault — not solved.**
+  - Do **not** delete or repair the store paths: nothing in the store is damaged.
+  - Do **not** claim the issue is solved and do **not** build on this host yet: a
+    full-file read still returns wrong bytes on both a 13 MB and a 7.2 GB file.
+  - The current raw image SHA256
+    `2e26b55a610ac219dc9fefa9f9a5a1c607ef98573e0103f1209c24821a170704` must **not** be
+    treated as a trusted build sidecar; the earlier sidecar `21d2bc44` is invalid.
+    The authoritative identity is the Nix registration.
+- **Diagnostics stay as recorded in evidence 14.** Unprivileged UDisks2 SMART and
+  current-boot kernel logs remain clean (no critical warning, `media_errors=0`,
+  error-log entries 0, self-test success; no NVMe I/O, reset, timeout or MCE/EDAC
+  errors). That clean read-only data does not explain the intermittent bad reads and
+  does not exclude silent corruption or a RAM/IMC/read-path fault.
+- **Next choices unchanged:** Memtest86+ (requires separate reboot approval) or a
+  comparison build on another trusted Linux build host. No `fsck`, store repair,
+  reboot, memtest or build was performed.
+
+| Command | Exit | Result |
+| --- | --- | --- |
+| `git diff --check` | 0 | no whitespace errors (docs only) |
+
+Evidence: `/tmp/opencode/homelab-proxmox-evidence/15-current-store-recheck.log`
+(mode 0600).
 
 ## 2026-11-25 — NixOS implementation (committed WIP, unapplied)
 
@@ -72,23 +120,29 @@ no T3/OpenCode service or provider-authenticated request ran.
 Publishing the branch changed no infrastructure state: no apply, destroy, build,
 upload or boot. The artifact blocker is unchanged.
 
-### Artifact/build — BLOCKED (local Nix store integrity)
+### Artifact/build — BLOCKED (unresolved storage read fault)
 
-- The original qcow2 (`08dd…-nixos-disk-image`) is **quarantined**: its content no
-  longer matches the NAR hash Nix registered. Stale `build/agent-dev-image`,
-  `build/agent-dev.qcow2` and its sidecar were removed so nothing can pick it up.
-- NAR/content mismatches also occur on unrelated store paths. The corrected clean
-  build failed with an `hwdb.bin` hash mismatch (registered
-  `sha256-oPMOSlO…` vs computed `sha256-tvZD+L…`). Evidence 12.
+- The original qcow2 (`08dd…-nixos-disk-image`) was **quarantined** after its content
+  appeared to no longer match the registered NAR hash. The evidence-15 recheck found
+  the store paths now match their registration again, so the stored content is intact
+  and the mismatch was at the read layer, not in the store. Stale
+  `build/agent-dev-image`, `build/agent-dev.qcow2` and its sidecar were removed so
+  nothing can pick them up; the old build sidecar `21d2bc44` is invalid.
+- The corrected clean build failed with an `hwdb.bin` hash mismatch (registered
+  `sha256-oPMOSlO…` vs computed `sha256-tvZD+L…`), and NAR/content mismatches also
+  occurred on unrelated store paths. Evidence 12 and 15 show that same `hwdb.bin`
+  currently hashes to its registered value, so the failure was a bad read, not a
+  damaged file. Intermittent wrong reads remain unresolved.
 - `qemu-img` did not cause it: the disposable-copy test showed `info`/`check` are
   read-only. Concurrent builds are **not** established as the root cause.
-- Read-only host storage diagnostics are **complete** (evidence 13–14): no available
+- Read-only host storage diagnostics are **complete** (evidence 13–15): no available
   SMART or kernel evidence identifies a failing NVMe. That does not rule out silent
   corruption, RAM/IMC faults or unlogged ext4 damage. No store deletion, memtest,
   `fsck` or reboot has been approved or performed.
 - No valid image artifact and no valid replacement plan exists today. A build must
-  not be attempted until the next diagnostic choice in the 2026-11-25 storage section
-  is reviewed and executed.
+  not be attempted on this host until the read fault is explained or a different
+  trusted build host is used; the next diagnostic choice in the 2026-11-25 storage
+  section must be reviewed and executed.
 
 ### Terraform — wired, never applied
 
@@ -132,7 +186,7 @@ a requirement the user has now made explicit.
 - **Status: unimplemented, no evidence.** Exact NixOS option/package/service wiring
   is unverified and must be confirmed against the pinned nixpkgs during
   implementation. Static/build work remains blocked by the previously documented
-  desktop Nix store integrity failure (evidence 12–14); no GUI runtime evidence
+  desktop storage read fault (evidence 12–15); no GUI runtime evidence
   exists. The current live VM was not inspected for this change.
 
 | Command | Exit | Result |
@@ -445,6 +499,10 @@ later documentation changes. The NixOS target exists only as committed WIP sourc
 - `14-privileged-storage-diagnostics.log` (mode 0600; rejected sudo SMART attempt,
   faillock lockout, current-boot kernel/EDAC/MCE review, nix-portable store location
   correction, unprivileged UDisks2 NVMe SMART data and root ext4 error count)
+- `15-current-store-recheck.log` (mode 0600; bounded read-only recheck — `hwdb.bin`
+  and the quarantined image dir match their registered NAR hashes, two independent
+  NAR serialisations of the image agree, six differing raw SHA256 values from one
+  frozen inode, current raw `2e26b55a…` and the invalid `21d2bc44` sidecar)
 
 Note: the first SSH readiness loop failed on a zsh quoting mistake in the retry
 helper (the whole option string was passed as one `-i` argument). No
@@ -466,13 +524,18 @@ arguments and connected on the first attempt of the retry
   (launch, input effect, non-blank screenshot, restart/redeploy retention) has been
   produced. Blocks completion independently of the artifact blocker; the exact NixOS
   wiring is unverified. Xvfb + Openbox + `x11vnc` are rejected options.
-- **Host storage integrity blocks the build**: quarantined qcow2, unrelated NAR
-  mismatches and an `hwdb.bin` failure in the clean build. Read-only diagnosis is
-  complete (evidence 13–14) and found no failing-NVMe evidence: SMART is healthy and
-  root ext4 has zero errors, but silent corruption, RAM/IMC faults and unlogged ext4
-  damage are not excluded. No store deletion, memtest, `fsck` or reboot is approved.
-  Next: choose Memtest86+ (reboot approval) or a comparison build on another trusted
-  machine; a long NVMe self-test or offline fsck would be separate reviewed work.
+- **Host storage read fault blocks the build (store content intact)**: the recheck
+  (evidence 15) shows `hwdb.bin` and the quarantined image path match their registered
+  NAR hashes, but the same image inode has yielded six different raw SHA256 values
+  with frozen metadata and no writer, so full-file reads intermittently return wrong
+  bytes. The store paths must not be deleted or repaired, and the issue is not solved:
+  do not build on this host yet, and do not trust any single large-file hash from it
+  (the `21d2bc44` sidecar is invalid). Read-only diagnosis (evidence 13–14) found no
+  failing-NVMe evidence: SMART is healthy, kernel logs are clean and root ext4 has
+  zero errors, but DRAM/IMC/PCIe/kernel faults and unlogged ext4 damage are not
+  excluded. No store deletion, memtest, `fsck` or reboot is approved. Next: choose
+  Memtest86+ (reboot approval) or a comparison build on another trusted machine; a
+  long NVMe self-test or offline fsck would be separate reviewed work.
 - **`sda1` needs its own review**: the ST2000DM008 media/downloads HDD has ext4
   `errors_count=3` and a kernel `e2fsck` recommendation. It is not the build disk;
   review it unmounted/offline as a distinct follow-up. No `fsck`, repair or unmount

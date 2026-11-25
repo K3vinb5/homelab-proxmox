@@ -8,11 +8,12 @@ Current reality, stated plainly: Terraform manages one **transitional** Debian V
 implemented as **committed work in progress on branch `nixos-agent-dev-wip`,
 unapplied**: the flake pins, guest modules, SOPS ciphertext, build/bootstrap
 scripts and Terraform wiring are committed and pushed there and pass source
-review, but a local Nix store integrity failure blocks the image artifact, so no
-valid target-side artifact has been produced, applied or booted. `main` remains at
-`d7ae471`, which predates this implementation. A graphical sandbox for the agent
-(**XFCE on X11**, with standard screenshot/input tooling) is a **mandatory target
-requirement and is unimplemented**; no GUI runtime evidence exists.
+review, but an unresolved local storage read fault makes full-file store reads
+intermittently return wrong bytes, so no valid target-side artifact has been
+produced, applied or booted. `main` remains at `d7ae471`, which predates this
+implementation. A graphical sandbox for the agent (**XFCE on X11**, with
+standard screenshot/input tooling) is a **mandatory target requirement and is
+unimplemented**; no GUI runtime evidence exists.
 Local private secret material is being consolidated into the repository under
 `secrets/private/` (Git-ignored), one shared age identity and one encrypted
 `secrets/secrets.json` — specified only; the current implementation is still the two
@@ -86,9 +87,9 @@ Xvfb + Openbox + optional `x11vnc` direction is **rejected**.
 - Guest tools in that revision: OpenCode `2.3.0`, T3 Code `0.1.8`; the configured
   model id is `neuralwatt/mimo-v2.6-pro`.
 - NixOS image artifact: **none**. `tools/build-agent-dev.sh` is wired to pin and
-  record the sha256, but the local Nix store integrity failure blocks the build;
-  the previous artifact was quarantined (see `STATUS.md`, evidence 12). No
-  `latest` reference is acceptable.
+  record the sha256, but an unresolved local storage read fault (intermittent wrong
+  full-file reads) blocks the build; the previous artifact was quarantined (see
+  `STATUS.md`, evidence 12 and 15). No `latest` reference is acceptable.
 - SSH keypair: `~/.ssh/homelab_agent_dev_ed25519` (ed25519, no passphrase),
   fingerprint `SHA256:hB1NG8KYzHDYYJn8KswI9Jcpco5qR5+TRkknYc1TQKI`.
   Only the `.pub` is read by Terraform (current) and by the NixOS configuration
@@ -205,21 +206,25 @@ yet rebuildable.
 5. **BLOCKED — build and pin the image artifact** — `tools/build-agent-dev.sh`
    builds the `qemu-efi` image from the pinned flake and publishes
    `build/agent-dev.qcow2` only after its integrity gates pass. It cannot currently
-   produce a valid artifact: the local Nix store returns content that does not match
-   the NAR hash Nix registered, and the corrected clean build failed with an
-   `hwdb.bin` hash mismatch (`STATUS.md`, evidence 12). The original qcow2 and stale
-   build links were quarantined/removed; do not upload, patch or boot them.
+   produce a valid artifact: full-file reads on this host intermittently return bytes
+   that do not match the registered NAR hash, and the corrected clean build failed
+   with an `hwdb.bin` mismatch that a later recheck did not reproduce
+   (`STATUS.md`, evidence 12 and 15). The original qcow2 and stale build links were
+   quarantined/removed; do not upload, patch or boot them.
 6. **BLOCKED — host storage health before any rebuild** — read-only diagnostics are
-   complete (evidence 13–14). No failing-NVMe evidence was found: SMART is healthy
+   complete (evidence 13–15). No failing-NVMe evidence was found: SMART is healthy
    (no critical warning, `media_errors=0`, error-log entries 0, spare 100%, 11% used,
    self-test success) and root ext4 `errors_count=0`; kernel logs show no NVMe I/O,
-   reset, timeout or MCE/EDAC errors this boot. This does not exclude silent
-   corruption, RAM/IMC faults or unlogged ext4 damage. No store deletion, memtest,
+   reset, timeout or MCE/EDAC errors this boot. The evidence-15 recheck shows the
+   store paths match their registered NAR hashes, but one frozen image inode has
+   yielded six different raw SHA256 values, so the stored content is intact while the
+   read path is still unreliable and the cause is unexplained. This does not exclude
+   RAM/IMC/PCIe or unlogged ext4 damage. No store deletion, memtest,
    `fsck` or reboot has been approved or performed. No valid image build should be
-   attempted yet: the next explicit choices are Memtest86+ (separate reboot approval)
-   or a comparison build on another trusted Linux machine, with any NVMe long
-   self-test/offline fsck as separate reviewed operations. A verified artifact and a
-   clean rebuild are prerequisites for step 8.
+   attempted on this host yet: the next explicit choices are Memtest86+ (separate
+   reboot approval) or a comparison build on another trusted Linux machine, with any
+   NVMe long self-test/offline fsck as separate reviewed operations. A verified
+   artifact and a clean rebuild are prerequisites for step 8.
 7. **PARTIAL — secrets are still the two-file implementation** — `.sops.yaml` plus
    `secrets/terraform.env` and `secrets/agent-dev.yaml` are committed and pass
    `sops filestatus`. The **target** is one shared age identity and one encrypted
@@ -344,17 +349,22 @@ held `ipv4_addresses = [["127.0.0.1"], ["192.168.1.211"]]` plus
   (`docs/nixos-agent-dev-design.md` §2a, `SPEC.md` D9); no KDE/Plasma, and
   Xvfb + Openbox + `x11vnc` are rejected. Nothing is implemented, the exact
   display-manager/autologin/remote-access wiring is unverified, static/build work is
-  still blocked by the desktop store-integrity issue, and no GUI runtime evidence
+  still blocked by the desktop storage read fault, and no GUI runtime evidence
   exists. The system must not be called complete without it.
-- **Host storage integrity is an open blocker.** NAR/content mismatches occur on
-  unrelated store paths and the corrected clean build failed on `hwdb.bin`. Read-only
-  diagnostics are complete (evidence 13–14) and found no failing-NVMe evidence: SMART
-  is healthy, root ext4 has zero errors, and this boot has no NVMe I/O, reset, timeout
-  or MCE/EDAC errors. That does not exclude silent corruption, RAM/IMC faults or
-  unlogged ext4 damage, so no image build should be attempted yet. No hardware
-  failure has been identified, and no store deletion, memtest, `fsck` or reboot has
-  been approved or performed. Do not treat concurrent builds or `qemu-img` as the
-  cause — the disposable-copy test excluded the latter.
+- **Host storage read fault is an open blocker; store content is intact.**
+  NAR/content mismatches were observed on unrelated store paths and the corrected
+  clean build failed on `hwdb.bin`, but the evidence-15 recheck found those paths
+  match their registered NAR hashes while one frozen image inode yielded six
+  different raw SHA256 values — so full-file reads intermittently return wrong bytes
+  and the cause is unexplained. Do not delete or repair the store, and do not build on
+  this host yet or trust a single large-file hash from it (the `21d2bc44` sidecar is
+  invalid). Read-only diagnostics are complete (evidence 13–15) and found no
+  failing-NVMe evidence: SMART is healthy, root ext4 has zero errors, and this boot
+  has no NVMe I/O, reset, timeout or MCE/EDAC errors. That does not exclude RAM/IMC/
+  PCIe faults or unlogged ext4 damage. No hardware failure has been identified, and no
+  store deletion, memtest, `fsck` or reboot has been approved or performed. Do not
+  treat concurrent builds or `qemu-img` as the cause — the disposable-copy test
+  excluded the latter.
 - **`sda1` is a separate storage follow-up.** The ST2000DM008 media/downloads HDD has
   ext4 `errors_count=3` and a kernel `e2fsck` recommendation; it is not the build
   disk. Review it unmounted/offline as its own task; no `fsck`, repair or unmount has
