@@ -6,10 +6,11 @@ configuration for `agent-dev`.
 Current reality, stated plainly: Terraform manages one **transitional** Debian VM
 (VMID 100, `agent-dev`) that was applied on 2026-11-25. The intended target is
 NixOS for that guest, with Terraform owning only the Proxmox resources. The NixOS
-configuration, the NixOS image pin, and the secrets design are **not implemented**
-— see `SPEC.md` for the target and `STATUS.md` for what is actually applied,
-verified, and still open. This repository cannot yet rebuild the intended guest
-from scratch.
+configuration and the NixOS image pin are **not implemented**; the selected
+provisioning, tooling and secrets design is recorded in
+`docs/nixos-agent-dev-design.md` and is not yet built. See `SPEC.md` for the target
+and `STATUS.md` for what is actually applied, verified, and still open. This
+repository cannot yet rebuild the intended guest from scratch.
 
 `SPEC.md` is the binding specification. Read it before changing anything here.
 
@@ -21,6 +22,7 @@ from scratch.
 | `terraform/.terraform.lock.hcl` | Committed provider lock file |
 | `terraform/terraform.tfstate`, `terraform/terraform.tfstate.backup` | Local state, mode 0600, Git-ignored |
 | `terraform/.terraform/` | Initialized provider/backend metadata, Git-ignored |
+| `docs/nixos-agent-dev-design.md` | Selected NixOS provisioning, tooling, secrets and bootstrap design (not implemented) |
 | NixOS configuration | Not yet added |
 | `SPEC.md`, `STATUS.md` | Intended state, observed state |
 
@@ -31,13 +33,14 @@ All Terraform commands are run from the repository root with
 
 | Layer | Owns |
 | --- | --- |
-| Terraform (`terraform/`) | Proxmox VM hardware, disks, NICs, cloud-init seed, image download, deletion protection |
-| NixOS configuration (to be added) | Guest OS, packages, configuration files, users, enabled/running services |
-| SOPS + age (proposal) | Common encrypted-secrets source in Git for Terraform credentials, NixOS guests, containers, and Kubernetes; plaintext never in Nix store, cloud-init, state, or logs |
+| Terraform (`terraform/`) | Proxmox VM hardware, disks, NICs, the pinned image artifact, deletion protection — no cloud-init in the target |
+| NixOS configuration (to be added) | Guest OS, packages, configuration files, users, enabled/running services, including the MAC-matched static network |
+| SOPS + age (selected design) | Common encrypted-secrets source in Git for Terraform credentials, NixOS guests, containers, and Kubernetes; plaintext never in Nix store, cloud-init, state, or logs |
 
 Required default guest tools: **T3 Code server** and **OpenCode V2**, with
-provider-ready non-secret configuration in Git. The exact T3 server deployment and
-configuration surface is still being researched; no fields are invented here.
+provider-ready non-secret configuration in Git. The selected deployment and
+secrets design is in `docs/nixos-agent-dev-design.md`; it is not implemented, and
+exact service units, ports and exposure are still to be taken from supported docs.
 Distribution choice for any VM other than `agent-dev` is deferred.
 
 ## Pinned versions
@@ -53,11 +56,13 @@ Distribution choice for any VM other than `agent-dev` is deferred.
   - sha512: `76488ba3bea2349cc595fedad7748b8ba98d6b36da398eaf2bbbae3db896ba1017d4ff41cd277926784cef2c1c11145a0d600f9b4afde9b8f174d698db0cda03`
   - from https://cloud.debian.org/images/cloud/trixie/20261123-2671/SHA512SUMS
   - Proxmox re-verifies the same sha512 during download (`checksum_algorithm = "sha512"`).
-- NixOS image: **not pinned yet**. Must be an exact published build with a recorded
-  checksum before it is used; no `latest` reference is acceptable.
+- NixOS image: **not pinned yet**. The design builds it from an exact nixpkgs
+  revision and records the artifact checksum before use (design §1); no `latest`
+  reference is acceptable.
 - SSH keypair: `~/.ssh/homelab_agent_dev_ed25519` (ed25519, no passphrase),
   fingerprint `SHA256:hB1NG8KYzHDYYJn8KswI9Jcpco5qR5+TRkknYc1TQKI`.
-  Only the `.pub` is read by Terraform; the private key stays on this desktop.
+  Only the `.pub` is read by Terraform (current) and by the NixOS configuration
+  (target); the private key stays on this desktop.
 
 ## Prerequisites
 
@@ -142,20 +147,23 @@ yet rebuildable.
    `terraform/terraform.tfstate` before planning; never start from a fresh empty
    state over existing resources. Any state migration is an explicit-review
    operation.
-5. **BLOCKED — pin the NixOS image** — choose an exact published build, record its
-   checksum and URL, and update `terraform/main.tf` so the download resource uses
-   it. Not done.
+5. **BLOCKED — pin the NixOS image** — the design selects a self-built EFI qcow2
+   from the guest flake, uploaded via `proxmox_virtual_environment_file` and
+   imported into the VM (`docs/nixos-agent-dev-design.md` §1). Not done: no flake,
+   no pinned nixpkgs revision, no recorded artifact checksum, and `terraform/main.tf`
+   still downloads Debian.
 6. **BLOCKED — author the NixOS guest configuration** — base guest configuration
-   per `SPEC.md` (UEFI, networking, `agent` user + sudo + SSH key, OpenSSH, QEMU
-   guest agent, default tools, services) plus the required T3 Code server and
-   OpenCode V2 defaults. T3 server deployment/config research is still open.
-7. **BLOCKED — secrets** — SOPS + age is the candidate common encrypted-Git source;
-   delivery per platform is still under research (environment injection for
-   Terraform, `sops-nix` for NixOS, root-only runtime files for standalone
-   containers, GitOps/SOPS decryption for Kubernetes). Non-secret provider settings
-   stay in plaintext Git. The age key bootstrap/recovery mechanism is still open,
-   and Terraform sensitive values would still be plaintext in local state — keep
-   provider credentials in the process environment instead of resource arguments.
+   per `SPEC.md` plus the required OpenCode V2 and T3 Code defaults (design §2).
+   Package availability in the pinned nixpkgs revision and the exact service
+   definitions are unverified; take them from supported docs, do not guess.
+7. **BLOCKED — secrets** — SOPS + age is the selected common encrypted-Git source
+   (design §3–§5): `sops exec-env` for Terraform, `sops-nix` into `/run/secrets` for
+   NixOS, root-only runtime files for containers, GitOps SOPS decryption only if
+   Kubernetes is later chosen. Nothing exists yet — no `.sops.yaml`, no encrypted
+   files, no age identities, no scripted key delivery. Initial secret values and the
+   operator recovery key remain external inputs. Non-secret provider settings stay in
+   plaintext Git; Terraform sensitive values would still be plaintext in local state,
+   so provider credentials stay in the process environment.
 8. **Review the plan** — `fmt`/`validate`/`plan` from the repository root as shown
    above, then user review of the diff and of `192.168.1.211`.
 9. **Apply, then verify from inside the guest** — guest agent address reported by
@@ -212,10 +220,11 @@ held `ipv4_addresses = [["127.0.0.1"], ["192.168.1.211"]]` plus
 - **Local state, no locking.** State is `terraform/terraform.tfstate`, mode 0600,
   Git-ignored. Do not run two applies at once; remote backend and locking are a
   deferred follow-up.
-- **Secrets design is a proposal, cross-platform.** SOPS + age as the common
-  encrypted-Git source is not implemented and its key bootstrap is unresolved; no
-  platform delivery path (Terraform env injection, `sops-nix`, container runtime
-  files, Kubernetes GitOps decryption) exists yet. Do not assume one does.
+- **Secrets design is selected, not implemented.** SOPS + age is the chosen common
+  encrypted-Git source (`docs/nixos-agent-dev-design.md` §3–§5), including the
+  scripted age-key bootstrap. Nothing exists yet: no `.sops.yaml`, encrypted files,
+  age identities, or delivery path (Terraform env injection, `sops-nix`, container
+  runtime files, Kubernetes GitOps decryption). Do not assume any is in place.
 - **Terraform state can hold plaintext.** Sensitive variables and sensitive resource
   arguments are plaintext in local state; provider credentials must stay in the
   process environment, never become resource/state inputs.
@@ -229,10 +238,11 @@ held `ipv4_addresses = [["127.0.0.1"], ["192.168.1.211"]]` plus
   cluster, HA, or migration support here.
 - **Cloud-init only in the current guest.** The pinned Debian genericcloud build
   ships `cloud-init` but not `qemu-guest-agent`; that gap is historical context for
-  the two-phase record above.
+  the two-phase record above. The target image has no cloud-init at all.
 - **Secure Boot keys not pre-enrolled** on the EFI disk (`pre_enrolled_keys =
   false`) so unsigned out-of-tree modules remain loadable.
 - **`proxmox_vm` is deliberately not used**: the provider docs for 0.123.1 mark it
   `DO NOT USE` (experimental Plugin Framework PoC). The stable
-  `proxmox_virtual_environment_vm` resource and the current `proxmox_download_file`
-  resource are used instead.
+  `proxmox_virtual_environment_vm` resource is used; the current
+  `proxmox_download_file` is transitional and the design replaces it with
+  `proxmox_virtual_environment_file` (local upload) for the self-built image.

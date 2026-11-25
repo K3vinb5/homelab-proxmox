@@ -55,6 +55,37 @@ Notes on the plan check:
 - State was verified against the pre-move backup by sha256 **before** any Terraform
   command ran, and no empty state was ever created.
 
+## 2026-11-25 — Provisioning and secrets research concluded (design only)
+
+No infrastructure, HCL, state, API, guest or apply change. The research result is
+written to `docs/nixos-agent-dev-design.md` and linked from `SPEC.md` and
+`README.md`:
+
+- **Image**: self-built, pinned NixOS EFI qcow2 → `proxmox_virtual_environment_file`
+  local upload with checksum → `disk.import_from`. Target removes the Debian
+  download and `initialization {}`; NixOS owns users, SSH, MAC-matched static
+  networking, packages, services and `qemu-guest-agent` from first boot.
+  `nixos-anywhere` + Disko rejected for this VM.
+- **Tools**: OpenCode V2 and T3 Code (headless `t3 serve`; T3's OpenCode driver owns
+  provider credentials). Availability in the chosen nixpkgs revision is unverified.
+- **Secrets**: SOPS + age selected (`git-crypt` rejected). Per-context age
+  identities, public recipients in `.sops.yaml`, private keys outside Git with an
+  operator recovery copy. Delivery: `sops exec-env` (Terraform), `sops-nix`
+  (`/run/secrets`), root-only runtime files (containers), GitOps SOPS decryption only
+  if Kubernetes is later selected.
+- **Key bootstrap**: scripted SSH-stdin delivery to a fresh guest, then code-driven
+  `nixos-rebuild`/service activation. Initial values and the operator recovery key
+  stay external, human-held.
+
+Still unverified, and not to be described as working: first boot on this PVE/OVMF,
+`import_from`-change replacement semantics, package presence/versions, exact
+T3/OpenCode units/ports/exposure/client auth, end-to-end scripted key delivery,
+OAuth-versus-API-key readiness, and any zero-touch rebuild.
+
+| Command | Exit | Result |
+| --- | --- | --- |
+| `git diff --check` | 0 | no whitespace errors |
+
 ## Decisions recorded (2026-11-25)
 
 Recorded in `SPEC.md`; none of the target items below is implemented:
@@ -68,12 +99,14 @@ Recorded in `SPEC.md`; none of the target items below is implemented:
 - Both deletion guards stay until a separately inspected replacement plan; this
   change performed no apply/destroy.
 - T3 Code server and OpenCode V2 are required default tools in the target guest,
-  with non-secret provider configuration in Git. The exact T3 server deployment and
-  config surface is still under research.
-- SOPS + age is the **proposed** common encrypted-Git secrets source (not
+  with non-secret provider configuration in Git. The selected deployment — headless
+  `t3 serve`, with T3's OpenCode driver so OpenCode owns provider credentials — is in
+  `docs/nixos-agent-dev-design.md` §2; exact units, ports and exposure remain
+  unspecified.
+- SOPS + age is the **selected** common encrypted-Git secrets source (not
   `git-crypt`), scoped beyond the guest to Terraform provider credentials and future
-  container/Kubernetes VMs; per-platform delivery and the age key bootstrap remain
-  research items.
+  container/Kubernetes VMs. Per-platform delivery and the scripted age-key bootstrap
+  are specified in `docs/nixos-agent-dev-design.md` §4–§5 and are not implemented.
 - Local Terraform backend/state remains; remote backend and locking are deferred.
   No hardening pass: `required_version`, `ignore_changes`, provider
   privileges/TLS, CI, and scanners are unchanged.
@@ -150,16 +183,20 @@ arguments and connected on the first attempt of the retry
 - **Target guest not implemented**: no NixOS image pin, no NixOS configuration, no
   T3 Code server or OpenCode V2. The project is not yet rebuildable to the intended
   state (`README.md` "Fresh-start procedure", steps 5–7).
-- **T3 Code server research** unresolved: supported deployment and configuration
-  surface unknown; do not invent flags, units, ports, or config fields.
-- **Secrets design is a proposal** with cross-platform scope: SOPS + age as the
-  common encrypted-Git source, chosen over `git-crypt`; platform-specific delivery
-  is unresolved — environment injection for Terraform, `sops-nix` for NixOS,
-  root-only runtime files for standalone containers, GitOps/SOPS decryption for
-  Kubernetes. The age key bootstrap and recovery mechanism is pending. Note that
+- **T3 Code / OpenCode research concluded as a design, not verified in code**: the
+  selected headless `t3 serve` + OpenCode-driver deployment is in
+  `docs/nixos-agent-dev-design.md` §2. Package availability, units, ports and
+  exposure still need supported-doc confirmation at implementation.
+- **Secrets are a selected design, not implemented**: SOPS + age as the common
+  encrypted-Git source (chosen over `git-crypt`), with per-context age identities and
+  an operator recovery copy; delivery via `sops exec-env` (Terraform), `sops-nix`
+  (NixOS), root-only runtime files (containers), GitOps SOPS decryption only if
+  Kubernetes. No `.sops.yaml`, encrypted file, identity or delivery path exists yet.
   Terraform sensitive variables/arguments are still plaintext in local state, so
-  provider credentials should stay in the process environment instead of becoming
-  resource/state inputs.
+  provider credentials stay in the process environment.
+- **No zero-touch rebuild has been demonstrated**: the design's scripted age-key
+  delivery (`docs/nixos-agent-dev-design.md` §5) is unproven end to end, and provider
+  OAuth flows needing a human cannot satisfy it without API-key/env auth.
 - **Replacement plan required** before removing either deletion guard or replacing
   the Debian guest; that plan needs its own review.
 - Static IP `192.168.1.211` still depends on a Huawei DHCP reservation for MAC
