@@ -1,11 +1,21 @@
 # STATUS
 
-Last executed: 2026-11-25 (phase 1 + phase 2 applied). Machine: desktop →
-Proxmox VE 9.2.41 `pve` at `https://192.168.1.210:8006/`.
+Last executed: 2026-11-25. Machine: desktop → Proxmox VE 9.2.41 `pve` at
+`https://192.168.1.210:8006/`.
 
-## Applied changes
+Current guest is a **transitional Debian 13** VM. The intended target (NixOS guest
+configured from Git, T3 Code server + OpenCode V2 by default, SOPS-based secrets) is
+**not implemented**; this file records only what was actually executed and verified.
+Terraform files now live in `terraform/` and every command runs from the repository
+root as `terraform -chdir=terraform ...`.
 
-| Phase | Command | Result |
+## Applied changes — guest bootstrap (executed before the relocation)
+
+These commands ran from the repository root on 2026-11-25, when `main.tf` and
+`terraform.tfstate` were still at the root. Paths and `-chdir` have since changed;
+the results are historical fact, not a current command recipe.
+
+| Phase | Command (as executed) | Result |
 | --- | --- | --- |
 | 1 | `terraform apply /tmp/opencode/agent-dev-phase1.tfplan` | `2 added, 0 changed, 0 destroyed` (image + VM) |
 | 2 | `terraform apply /tmp/opencode/agent-dev-phase2.tfplan` | `0 added, 1 changed, 0 destroyed` (`agent.wait_for_ip` only) |
@@ -13,7 +23,64 @@ Proxmox VE 9.2.41 `pve` at `https://192.168.1.210:8006/`.
 
 No destroy, no replacement, no hardware change, no host change.
 
+## 2026-11-25 — Terraform directory relocation (no infrastructure change)
+
+Mechanical move only: `git mv` of `main.tf`, `variables.tf`, `outputs.tf`,
+`providers.tf`, `versions.tf`, `.terraform.lock.hcl` into `terraform/`, plus
+`mv` of `terraform.tfstate`, `terraform.tfstate.backup`, and `.terraform/` into the
+same directory preserving modes (state 0600). No HCL content was edited in this
+step, no resource was created, changed, or destroyed, and no apply or destroy was
+run.
+
+| Command (from repository root) | Exit | Result |
+| --- | --- | --- |
+| pre-move state backup to `08-pre-reorg-terraform.tfstate` (0600) | 0 | sha256 `66e7733f831b6614c2b980c0938daf347b4ea99a7f30700d7ab1bc263aa17988`, matches moved `terraform/terraform.tfstate` |
+| `terraform -chdir=terraform fmt -check -diff` | 0 | no diff |
+| `terraform -chdir=terraform init -input=false -lockfile=readonly` | 0 | reused `bpg/proxmox` 0.123.1 from the lock file, no version change |
+| `terraform -chdir=terraform validate` | 0 | `Success! The configuration is valid.` |
+| `terraform -chdir=terraform plan -detailed-exitcode -input=false -out=/tmp/opencode/agent-dev-reorg.tfplan` | 0 | `No changes. Your infrastructure matches the configuration.` |
+| `git diff --check` | 0 | no whitespace errors |
+| `git diff --cached -M --numstat` | 0 | all six files are 100% renames, `0 0` lines changed |
+
+Notes on the plan check:
+
+- A **no-change plan is not an apply**. Exit 0 means the moved configuration
+  matches the live state; nothing was written to Proxmox.
+- `-lockfile=readonly` is an `init`-only flag. The brief's plan command included it;
+  Terraform 1.17.2 rejected it (`flag provided but not defined: -lockfile`, exit 1)
+  before contacting the API. The plan was then run without it, and
+  `sha256sum terraform/.terraform.lock.hcl` was identical before and after
+  (`c050c1a59dfc1547d03f7b2849ff37d56131caf5fb00692cc3fa7e7a83071c46`), proving the
+  lock file was untouched.
+- State was verified against the pre-move backup by sha256 **before** any Terraform
+  command ran, and no empty state was ever created.
+
+## Decisions recorded (2026-11-25)
+
+Recorded in `SPEC.md`; none of the target items below is implemented:
+
+- Only `agent-dev` targets NixOS; other VM distro choices are deferred.
+- Terraform owns Proxmox resources; the NixOS configuration owns the guest OS,
+  packages, files, users, and enabled services.
+- The Debian VM and its two-phase bootstrap are transitional/historical. Debian is
+  not preserved or used for the target; `agent-dev` is disposable for
+  testing/replacement/deletion.
+- Both deletion guards stay until a separately inspected replacement plan; this
+  change performed no apply/destroy.
+- T3 Code server and OpenCode V2 are required default tools in the target guest,
+  with non-secret provider configuration in Git. The exact T3 server deployment and
+  config surface is still under research.
+- SOPS + age is the **proposed** common encrypted-Git secrets source (not
+  `git-crypt`), scoped beyond the guest to Terraform provider credentials and future
+  container/Kubernetes VMs; per-platform delivery and the age key bootstrap remain
+  research items.
+- Local Terraform backend/state remains; remote backend and locking are deferred.
+  No hardening pass: `required_version`, `ignore_changes`, provider
+  privileges/TLS, CI, and scanners are unchanged.
+
 ## Live VM (verified via API and inside the guest)
+
+Transitional Debian guest; the target guest configuration does not exist yet.
 
 - VMID 100, `agent-dev`, `status=running`, `qmpstatus=running`, `onboot=1`, `protection=1`.
 - 8 vCPU (`cores=8`, `sockets=1`, CPU type `x86-64-v2-AES`), `memory=12288` MiB.
@@ -36,17 +103,19 @@ No destroy, no replacement, no hardware change, no host change.
   (Debian ships the unit static; this is expected, not a failure).
 - Proxmox `GET /nodes/pve/qemu/100/agent/network-get-interfaces` returns `eth0`
   with MAC `02:ad:de:00:00:64` and `192.168.1.211/24`.
-- Terraform state now holds `ipv4_addresses = [["127.0.0.1"], ["192.168.1.211"]]`,
+- Terraform state holds `ipv4_addresses = [["127.0.0.1"], ["192.168.1.211"]]`,
   `network_interface_names = ["lo", "eth0"]`, `mac_addresses` includes
   `02:AD:DE:00:00:64`. `wait_for_ip { ipv4 = true, cidrs = ["192.168.1.0/24"] }`.
+- This manual install is historical: on NixOS the QEMU guest agent must be declared
+  in the guest configuration instead.
 
 ## Guards
 
 - Proxmox deletion protection `protection=1`; Terraform `prevent_destroy = true`.
-- `terraform plan -destroy` is a non-executing guard test and must fail with
-  `prevent_destroy` (see evidence 06).
-- State: `terraform.tfstate` + `.backup`, mode 0600, both Git-ignored. No state
-  or secrets are in Git.
+- `terraform -chdir=terraform plan -destroy` is a non-executing guard test and must
+  fail with `prevent_destroy` (see evidence 06, executed before the relocation).
+- State: `terraform/terraform.tfstate` + `.backup`, mode 0600, both Git-ignored. No
+  state or secrets are in Git.
 - Git: `origin` is the private `K3vinb5/homelab-proxmox` repository on Gitea;
   `main` tracks `origin/main`.
 
@@ -64,6 +133,11 @@ No destroy, no replacement, no hardware change, no host change.
 - `06-destroy-guard.log` (`plan -destroy` exit 1, `lifecycle.prevent_destroy`)
 - `07-agent-config-inventory.log` (read-only guest OS, package, network, timer,
   and service inventory; SSH exit 0, no guest changes)
+- `08-terraform-reorg.log` (mode 0600; relocation commands, state metadata and
+  sha256, `fmt`/`init`/`validate`/`plan` output and exit codes, the rejected
+  `-lockfile` plan attempt, and the lock-file checksum before/after)
+- `08-pre-reorg-terraform.tfstate` (mode 0600; pre-move state copy, sha256
+  `66e7733f831b6614c2b980c0938daf347b4ea99a7f30700d7ab1bc263aa17988`)
 
 Note: the first SSH readiness loop failed on a zsh quoting mistake in the retry
 helper (the whole option string was passed as one `-i` argument). No
@@ -73,10 +147,26 @@ arguments and connected on the first attempt of the retry
 
 ## Unresolved / follow-ups
 
+- **Target guest not implemented**: no NixOS image pin, no NixOS configuration, no
+  T3 Code server or OpenCode V2. The project is not yet rebuildable to the intended
+  state (`README.md` "Fresh-start procedure", steps 5–7).
+- **T3 Code server research** unresolved: supported deployment and configuration
+  surface unknown; do not invent flags, units, ports, or config fields.
+- **Secrets design is a proposal** with cross-platform scope: SOPS + age as the
+  common encrypted-Git source, chosen over `git-crypt`; platform-specific delivery
+  is unresolved — environment injection for Terraform, `sops-nix` for NixOS,
+  root-only runtime files for standalone containers, GitOps/SOPS decryption for
+  Kubernetes. The age key bootstrap and recovery mechanism is pending. Note that
+  Terraform sensitive variables/arguments are still plaintext in local state, so
+  provider credentials should stay in the process environment instead of becoming
+  resource/state inputs.
+- **Replacement plan required** before removing either deletion guard or replacing
+  the Debian guest; that plan needs its own review.
 - Static IP `192.168.1.211` still depends on a Huawei DHCP reservation for MAC
   `02:ad:de:00:00:64`; the VM otherwise works only while the address is free.
 - `PROXMOX_VE_INSECURE=true` remains a temporary bootstrap exception until the
   Proxmox certificate is trusted.
-- Local state without locking; remote state + locking is still pending.
+- Local state without locking; remote backend + locking is still pending.
 - Secure Boot keys are not pre-enrolled (`pre_enrolled_keys = false`).
-- No guest bootstrap beyond `cloud-init` + `qemu-guest-agent`; no Ansible yet.
+- No guest configuration management yet: the current guest has only `cloud-init`
+  plus the manual `qemu-guest-agent` install.
