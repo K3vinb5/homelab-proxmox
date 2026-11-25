@@ -6,18 +6,109 @@ Last executed: 2026-11-25. Machine: desktop → Proxmox VE 9.2.41 `pve` at
 Current target: a **NixOS graphical agent sandbox** on `agent-dev`, configured from
 Git, with T3 Code server + OpenCode V2 by default, SOPS-based secrets, and a
 **mandatory** graphical desktop the agent can drive over SSH (**XFCE on X11**, with
-standard screenshot/input tooling). That target exists as **committed WIP source on
-`nixos-agent-dev-wip`, unapplied**: source review and static checks pass, but an
-unresolved local storage read fault makes full-file store reads intermittently
-return wrong bytes, so no valid target-side artifact has been produced, applied
-or booted. **The GUI requirement is mandatory and unimplemented; no GUI runtime
-evidence exists.**
-Secrets are also still the current two-file implementation; the target **one shared
-age identity + one encrypted `secrets/secrets.json`** layout is specified but not
-migrated.
+standard screenshot/input tooling). That target exists as **source on
+`nixos-agent-dev-wip`, unapplied**: source review and static checks pass, the secrets
+consolidation (evidence 16) and the XFCE module (evidence 17) are implemented locally,
+and the final image build (evidence 18) **failed before its integrity gates and
+publication** — but the implementation changes
+are not yet committed as an implementation commit, no artifact exists, and
+nothing has booted. **GUI runtime evidence is still required and does not exist.**
+An unresolved local storage read fault intermittently returns wrong bytes on full-file
+reads; it is **not solved**. After evidence 15 the user chose "Ignore and proceed", so
+Memtest86+/alternate-host diagnosis was skipped and the build was attempted anyway; the
+proposed next step is one targeted store-path re-download/repair plus one retry, not
+approved.
 This file records what was actually executed and verified, and separates that from
-source-only acceptance. Terraform files live in `terraform/` and every command runs
-from the repository root as `terraform -chdir=terraform ...`.
+source-only acceptance. Terraform files live in `terraform/`; every Terraform command
+runs through `sops exec-env secrets/secrets.json 'terraform -chdir=terraform ...'`.
+
+## 2026-11-25 — Final image build failed before the integrity gates (evidence 18)
+
+Evidence 18; complete but **failed**, so no artifact exists. After evidence 15 the user
+said **"Ignore and proceed"**, so Memtest86+ (reboot approval) and the comparison build
+on another trusted Linux machine were **not** performed, and the build was attempted on
+this host anyway.
+
+- **Failure:** `nix build` failed importing store path
+  `f6sc8iqwxy7ig3lqi07as1pz5mag109i-icu4c-78.3`. The registered/cache `narHash` is
+  `sha256-2/DeFO9YSX7Lh5237xc9iSnBrUjANwH81j1O1Lp/5cQ=` but the host read produced
+  `sha256-Ek6piEaIBxgzVAts5YsKtvFvCvArQLeL9SKDyWTKwcE=`. Host-side `nix hash path`
+  (that is, a read of the already-imported path) confirmed the latter, so the mismatch
+  is real on this host and not a cache-metadata artefact.
+- **Nothing was produced:** no artifact, symlink, sidecar, `qemu-img` result or valid
+  replacement plan. `build/` contains only `.build.lock`. The failure happened before
+  any of the artifact gates (NAR/raw/`qemu-img`) could run, so no gate result — pass or
+  fail — exists.
+- **No repair, no rerun.** The store path was not re-downloaded or repaired, the build
+  was not retried, and no deletion occurred.
+- **Interpretation: still unresolved, and now reproducible on a third store path.**
+  The evidence-15 facts stand: store content matches its registered NAR hashes while one
+  frozen image inode produced six different raw SHA256 values. This failure is
+  consistent with the same unexplained read-path fault on this host but does not
+  identify its cause (DRAM, NVMe/PCIe, CPU/cache or kernel remain candidates).
+- **Proposed next step, not approved:** ask the user for approval of **one** targeted
+  Nix store path re-download/repair (this `icu4c-78.3` path only) plus **one** build
+  retry. Do not run it, and do not describe it as approved or as having succeeded.
+- **Rules unchanged:** no store deletion, no bulk repair, no `fsck`, no memtest, no
+  reboot without explicit approval. Do not trust any single large-file hash from this
+  host, and do not quote an artifact sha256 — none exists.
+
+## 2026-11-25 — XFCE desktop implemented in shared source (static, evidence 17)
+
+Source/static work on `nixos-agent-dev-wip`; no build, Terraform, VM or guest change.
+No GUI runtime evidence was produced.
+
+- **One shared module:** `nix/modules/desktop.nix` is imported by both
+  `agent-dev-image` (first boot) and `agent-dev` (full configuration), so the display
+  exists from the first boot rather than only after bootstrap.
+- **Stack as implemented:** X11 with the XFCE desktop manager (**XFCE 4.20.4** at the
+  pinned nixpkgs revision), `services.displayManager.defaultSession = "xfce"`, and
+  LightDM autologin of `agent` on the VM console — a normal XFCE session with its
+  session bus, not a hand-wired X server.
+- **Tooling:** `xdotool` (input synthesis/window queries), `maim` (X11 screenshots),
+  `xclip` (clipboard), Firefox **160.0.1**, plus `xfce4-terminal` from the XFCE module.
+- **Excluded:** no Xvfb, Openbox, RDP, VNC or x11vnc anywhere in the configuration; the
+  module opens no network listener and the SSH restrictions are unchanged (key-only
+  `agent` login).
+- **Disk sizing:** the image now sets `virtualisation.diskSize = 16384` (16 GiB) in
+  `nix/hosts/agent-dev-image.nix` because the graphical closure plus the first-boot
+  system generation did not fit comfortably in 8 GiB. The **Terraform** VM disk remains
+  200 GiB and the guest grows its partition/filesystem on boot.
+- **Still open (mandatory):** no session has started, no GUI app has launched, no input
+  has been synthesized and no screenshot exists. Acceptance requires exactly those
+  observations on a real guest, plus restart/idempotency, and cannot be satisfied
+  statically.
+
+## 2026-11-25 — Secrets consolidated to one file and one key (local, evidence 16)
+
+Local migration only on `nixos-agent-dev-wip`; no build, Terraform, VM or guest change,
+and no secret value is reproduced here.
+
+- **Single tracked ciphertext:** `secrets/secrets.json`, SOPS-encrypted, flat JSON with
+  exactly `PROXMOX_VE_ENDPOINT`, `PROXMOX_VE_API_TOKEN`, `PROXMOX_VE_INSECURE`,
+  `NEURALWATT_API_KEY`. `.sops.yaml` now carries one public age recipient.
+- **Single private identity:** `secrets/private/age-key.txt` (mode 0600, Git-ignored,
+  `git check-ignore` confirmed). Superseded operator and guest age keys plus the old
+  `terraform.env` are preserved, still ignored, under `secrets/private/legacy/`.
+- **Old layout removed:** the earlier external key paths
+  (`~/.config/sops/age/keys.txt`, `~/.config/homelab-proxmox/age/agent-dev.txt`) and
+  the old ciphertext files `secrets/terraform.env` and `secrets/agent-dev.yaml` are
+  gone.
+- **Verification:** old and new values matched **4 of 4**, `sops filestatus` reports
+  `{"encrypted":true}`, `sops exec-env secrets/secrets.json` produced the provider
+  environment Terraform needs, and the `sops-nix` evaluation against the same file
+  passed.
+- **Commands and warning:** `SOPS_AGE_KEY_FILE=secrets/private/age-key.txt sops edit
+  secrets/secrets.json` edits ciphertext in place; the same prefix with
+  `sops decrypt secrets/secrets.json` prints plaintext to the terminal, which must never
+  be logged, pasted or committed. Routine Terraform use is `sops exec-env`.
+- **Accepted tradeoff:** one key plus the ciphertext decrypts everything, including the
+  Proxmox API token; no per-consumer isolation remains, and the user accepted that for
+  simplicity. Consequence: `secrets/private/` is the only copy of the recovery
+  identity, is not in Git, and **must be backed up offline** by the user — losing it
+  makes every committed secret unrecoverable.
+- **Not done:** no identity has been installed on a guest, `sops-nix` has not activated
+  on a real system, and no backup copy of `secrets/private/` has been verified.
 
 ## 2026-11-25 — Store recheck: content intact, reads unreliable (read-only)
 
@@ -66,7 +157,12 @@ secret change, and **no build was run**. Evidence 15.
 Evidence: `/tmp/opencode/homelab-proxmox-evidence/15-current-store-recheck.log`
 (mode 0600).
 
-## 2026-11-25 — NixOS implementation (committed WIP, unapplied)
+## 2026-11-25 — NixOS implementation, first publication (superseded in part)
+
+**Partly superseded:** the two ciphertext files listed below were replaced by the
+single `secrets/secrets.json` plus shared key (evidence 16), the shared XFCE module was
+added (evidence 17), and the artifact section is superseded by the in-progress build
+(evidence 18). The rest — module layout, tooling, Terraform wiring — still stands.
 
 Work is committed and pushed on branch `nixos-agent-dev-wip`; `main` remains at
 `d7ae471`. **No Proxmox or guest change occurred during this work** and nothing was
@@ -79,7 +175,8 @@ Committed on that branch:
   `d5abe5e53200ad48254e8e6bd95e6cef94e66577`; outputs `agent-dev-image` (minimal,
   secret-free first boot) and `agent-dev` (full, sops-nix + T3).
 - `inventory/agent-dev.json` + `inventory/agent-dev.pub`.
-- `.sops.yaml` plus ciphertext `secrets/terraform.env` and `secrets/agent-dev.yaml`.
+- `.sops.yaml` plus the then-current ciphertext `secrets/terraform.env` and
+  `secrets/agent-dev.yaml` (both removed by the evidence-16 consolidation).
 - `nix/modules/base.nix`, `opencode.nix`, `t3code.nix` and both host files;
   OpenCode 2.3.0 configuration with model `neuralwatt/mimo-v2.6-pro`; T3
   `t3 serve` on loopback `127.0.0.1:3773` with a managed policy.
@@ -120,7 +217,7 @@ no T3/OpenCode service or provider-authenticated request ran.
 Publishing the branch changed no infrastructure state: no apply, destroy, build,
 upload or boot. The artifact blocker is unchanged.
 
-### Artifact/build — BLOCKED (unresolved storage read fault)
+### Artifact/build — superseded by the evidence-18 build
 
 - The original qcow2 (`08dd…-nixos-disk-image`) was **quarantined** after its content
   appeared to no longer match the registered NAR hash. The evidence-15 recheck found
@@ -139,10 +236,11 @@ upload or boot. The artifact blocker is unchanged.
   SMART or kernel evidence identifies a failing NVMe. That does not rule out silent
   corruption, RAM/IMC faults or unlogged ext4 damage. No store deletion, memtest,
   `fsck` or reboot has been approved or performed.
-- No valid image artifact and no valid replacement plan exists today. A build must
-  not be attempted on this host until the read fault is explained or a different
-  trusted build host is used; the next diagnostic choice in the 2026-11-25 storage
-  section must be reviewed and executed.
+- The position recorded here (no build on this host until the read fault is explained)
+  was **overridden by the user's "Ignore and proceed" decision** after evidence 15.
+  The build was then attempted and **failed before its gates** on an `icu4c-78.3`
+  store-path mismatch; see the evidence-18 section at the top. No artifact or valid
+  replacement plan exists.
 
 ### Terraform — wired, never applied
 
@@ -223,12 +321,10 @@ decisions supersede the earlier per-context-identity and Xvfb/Openbox design.
   to exist. The mandatory GUI acceptance tests are unchanged: launch an app,
   synthesize input and observe its effect, capture a non-blank screenshot, standard
   desktop session active as `agent`, plus restart/idempotency evidence.
-- **Not implemented, and not claimed:** neither the one-key/single-file consolidation
-  nor the XFCE desktop exists in source or on the VM. The current implementation is
-  still `secrets/terraform.env` + `secrets/agent-dev.yaml` with external key paths;
-  `secrets/secrets.json` does not exist, no migration ran, and `secrets/private/` is
-  not yet created. The ignore rule now exists (`ad8ae74`) and `git check-ignore`
-  reports `secrets/private/age-key.txt` ignored.
+- **Implemented since:** both decisions are now implemented locally — the secrets
+  consolidation in evidence 16 and the XFCE module in evidence 17. At the time of this
+  section neither existed in source; that earlier state is why it was recorded as
+  not claimed.
 - **Storage blocker unchanged and separate:** read-only host storage diagnostics are
   recorded in the 2026-11-25 storage section below (evidence 13–14). No hardware
   failure is identified, no store deletion/memtest/`fsck`/reboot is approved, and no
@@ -296,9 +392,10 @@ rebooted or unmounted.
 
 ### Unchanged target decisions
 
-- One shared age key plus one `secrets/secrets.json`, and XFCE on X11, remain
-  specified targets, not implemented. `secrets/private/` is now ignored in commit
-  `ad8ae74`; the directory is not created yet.
+- Superseded by evidence 16 and 17: one shared age key plus one
+  `secrets/secrets.json`, and XFCE on X11, are now **implemented in source** (secrets
+  locally and fully verified; XFCE statically, without runtime evidence). At the time
+  of the storage diagnostics both were still unimplemented.
 
 Evidence:
 `/tmp/opencode/homelab-proxmox-evidence/14-privileged-storage-diagnostics.log`
@@ -390,8 +487,8 @@ still unverified.
 
 ## Decisions recorded (2026-11-25)
 
-Recorded in `SPEC.md`; none of the target items below is applied, though source
-now exists as committed WIP on `nixos-agent-dev-wip` where noted:
+Recorded in `SPEC.md`; none of the target items below is applied, though source now
+exists on `nixos-agent-dev-wip` where noted:
 
 - Only `agent-dev` targets NixOS; other VM distro choices are deferred.
 - Terraform owns Proxmox resources; the NixOS configuration owns the guest OS,
@@ -404,21 +501,21 @@ now exists as committed WIP on `nixos-agent-dev-wip` where noted:
 - T3 Code server and OpenCode V2 are required default tools in the target guest,
   with non-secret provider configuration in Git. The selected deployment — headless
   `t3 serve`, with T3's OpenCode driver so OpenCode owns provider credentials — is in
-  `docs/nixos-agent-dev-design.md` §2. The committed WIP source specifies loopback
-  `t3 serve` on 3773 and a managed policy; runtime remains unverified.
-- A graphical agent sandbox is **mandatory** (`SPEC.md` D9, design §2a): a standard
-  lightweight **XFCE desktop on X11** with its session bus and standard
-  screenshot/input tools; no KDE/Plasma; exact display-manager/autologin/
-  remote-access wiring unverified. Design only — unimplemented, no runtime evidence.
-  Xvfb + Openbox + `x11vnc` and RDP are rejected.
-- SOPS + age is the **selected** common encrypted-Git secrets source (not
+  `docs/nixos-agent-dev-design.md` §2. The source specifies loopback `t3 serve` on
+  3773 and a managed policy; runtime remains unverified.
+- A graphical agent sandbox is **mandatory** (`SPEC.md` D9, design §2a):
+  **XFCE 4.20.4 on X11** with its session bus, LightDM autologin of `agent`, and
+  `xdotool`/`maim`/`xclip`/Firefox, implemented in shared `nix/modules/desktop.nix`
+  (evidence 17). No KDE/Plasma; Xvfb, Openbox, `x11vnc`, RDP and VNC are rejected and
+  absent. Statically complete, but **no runtime evidence exists**.
+- SOPS + age is the implemented common encrypted-Git secrets source (not
   `git-crypt`), scoped beyond the guest to Terraform provider credentials and future
-  container/Kubernetes VMs. Target: **one shared age identity**, one flat
-  `secrets/secrets.json`, and private material consolidated in-repo under
-  `secrets/private/`. Per-platform delivery and the scripted key bootstrap are
-  specified in `docs/nixos-agent-dev-design.md` §3–§5. The committed WIP source still
-  holds the older `secrets/terraform.env` + `secrets/agent-dev.yaml` two-file layout;
-  nothing is migrated or deployed.
+  container/Kubernetes VMs: **one shared age identity** at
+  `secrets/private/age-key.txt`, one flat tracked `secrets/secrets.json`, private
+  material in-repo under Git-ignored `secrets/private/` (evidence 16). Per-platform
+  delivery and the scripted key bootstrap are in `docs/nixos-agent-dev-design.md`
+  §3–§5. The shared key is the accepted simplicity tradeoff and the ignored directory
+  is the only recovery copy, so it needs an offline backup.
 - Local Terraform backend/state remains; remote backend and locking are deferred.
   No hardening pass: `required_version`, `ignore_changes`, provider
   privileges/TLS, CI, and scanners are unchanged.
@@ -426,7 +523,7 @@ now exists as committed WIP on `nixos-agent-dev-wip` where noted:
 ## Live VM (historical record, last verified 2026-11-25)
 
 Transitional Debian guest as last observed; not the target and not re-inspected for
-later documentation changes. The NixOS target exists only as committed WIP source on
+later documentation changes. The NixOS target exists only as source on
 `nixos-agent-dev-wip` and has never booted here.
 
 - VMID 100, `agent-dev`, `status=running`, `qmpstatus=running`, `onboot=1`, `protection=1`.
@@ -503,6 +600,18 @@ later documentation changes. The NixOS target exists only as committed WIP sourc
   and the quarantined image dir match their registered NAR hashes, two independent
   NAR serialisations of the image agree, six differing raw SHA256 values from one
   frozen inode, current raw `2e26b55a…` and the invalid `21d2bc44` sidecar)
+- `16-secrets-consolidation.log` (mode 0600; single ciphertext `secrets/secrets.json`
+  with four flat keys, one shared identity at `secrets/private/age-key.txt`, legacy
+  inputs preserved ignored, old external key/env paths and old ciphertext removed,
+  4-of-4 value match, `sops exec-env` and `sops-nix` evaluation pass)
+- `17-xfce-desktop.log` (mode 0600; shared `nix/modules/desktop.nix`, XFCE 4.20.4 on
+  X11, LightDM autologin of `agent`, `xdotool`/`maim`/`xclip`/Firefox 160.0.1, 16 GiB
+  image disk, no Xvfb/Openbox/RDP/VNC; no runtime GUI evidence)
+- `18-final-image-build.log` (mode 0600; **failed** — `nix build` could not import
+  `…-icu4c-78.3`, registered/cache narHash `sha256-2/DeFO9YS…` vs host read
+  `sha256-Ek6piEa…`, confirmed by host-side `nix hash path`; no artifact, symlink,
+  sidecar, `qemu-img` result or valid plan, `build/` holds only `.build.lock`, no repair
+  or rerun)
 
 Note: the first SSH readiness loop failed on a zsh quoting mistake in the retry
 helper (the whole option string was passed as one `-i` argument). No
@@ -513,54 +622,53 @@ arguments and connected on the first attempt of the retry
 ## Unresolved / follow-ups
 
 - **Target guest unbuilt and unapplied**: the NixOS flake, modules, SOPS ciphertext
-  and tooling are committed on `nixos-agent-dev-wip` and pass source review, but the
-  local Nix store
-  integrity failure blocks the image. The project is not yet rebuildable to the
-  intended state (`README.md` "Fresh-start procedure", steps 5–7).
-- **GUI sandbox is mandatory and unimplemented**: **XFCE on X11** is the selected
-  target (normal session + session bus, standard screenshot/input tools; no
-  KDE/Plasma), but no XFCE desktop, display-manager/autologin wiring or
-  screenshot/input tooling exists in the configuration, and no runtime evidence
-  (launch, input effect, non-blank screenshot, restart/redeploy retention) has been
-  produced. Blocks completion independently of the artifact blocker; the exact NixOS
-  wiring is unverified. Xvfb + Openbox + `x11vnc` are rejected options.
-- **Host storage read fault blocks the build (store content intact)**: the recheck
-  (evidence 15) shows `hwdb.bin` and the quarantined image path match their registered
-  NAR hashes, but the same image inode has yielded six different raw SHA256 values
-  with frozen metadata and no writer, so full-file reads intermittently return wrong
-  bytes. The store paths must not be deleted or repaired, and the issue is not solved:
-  do not build on this host yet, and do not trust any single large-file hash from it
-  (the `21d2bc44` sidecar is invalid). Read-only diagnosis (evidence 13–14) found no
-  failing-NVMe evidence: SMART is healthy, kernel logs are clean and root ext4 has
-  zero errors, but DRAM/IMC/PCIe/kernel faults and unlogged ext4 damage are not
-  excluded. No store deletion, memtest, `fsck` or reboot is approved. Next: choose
-  Memtest86+ (reboot approval) or a comparison build on another trusted machine; a
-  long NVMe self-test or offline fsck would be separate reviewed work.
+  and tooling are on `nixos-agent-dev-wip` and pass source review, but the
+  implementation is not yet committed as an implementation commit, the final image
+  build (evidence 18) failed before its gates, and no artifact exists. The project is
+  not yet rebuildable to the intended state (`README.md` "Fresh-start procedure",
+  steps 6–13).
+- **GUI sandbox is mandatory, statically implemented, runtime-unproven**: the shared
+  `nix/modules/desktop.nix` supplies **XFCE 4.20.4 on X11** with LightDM autologin of
+  `agent`, `xdotool`, `maim`, `xclip` and Firefox, imported by both configurations.
+  What is missing is evidence: no session start, GUI app launch, observable input
+  effect, non-blank screenshot, or restart/redeploy retention has been observed.
+  Blocks completion independently of the build. Xvfb, Openbox, `x11vnc`, RDP and VNC
+  are rejected and absent.
+- **Host storage read fault unresolved; the build failed on it**: the
+  recheck (evidence 15) shows `hwdb.bin` and the quarantined image path match their
+  registered NAR hashes, but the same image inode has yielded six different raw SHA256
+  values with frozen metadata and no writer, so full-file reads intermittently return
+  wrong bytes. The store paths must not be deleted or repaired without approval, and the
+  issue is not solved. After evidence 15 the user said **"Ignore and proceed"**, so
+  Memtest86+ and the alternate-build-host comparison were skipped and the build was
+  attempted; it failed at store-path import (`icu4c-78.3`, registered/cache narHash vs
+  host read) before any gate, which fits the same fault without explaining it. The
+  proposed next step is one targeted re-download/repair of that path plus one retry,
+  **not approved**. Read-only diagnosis (evidence 13–14) found no failing-NVMe evidence:
+  SMART is healthy, kernel logs are clean and root ext4 has zero errors, but
+  DRAM/IMC/PCIe/kernel faults and unlogged ext4 damage are not excluded. Do not trust
+  any single large-file hash from this host (the `21d2bc44` sidecar is invalid).
 - **`sda1` needs its own review**: the ST2000DM008 media/downloads HDD has ext4
   `errors_count=3` and a kernel `e2fsck` recommendation. It is not the build disk;
   review it unmounted/offline as a distinct follow-up. No `fsck`, repair or unmount
   has run.
-- **T3 Code / OpenCode exist as source, not runtime**: the committed WIP headless
+- **T3 Code / OpenCode exist as source, not runtime**: the headless
   `t3 serve` (loopback 3773, managed policy, OpenCode driver) and pinned OpenCode
   2.3.0 config pass static checks, including the T3 `policy check`. No service has
   started, no guest has booted, and no provider-authenticated request has run.
-- **Secrets: two-file implementation; one-key/single-file is specified, not
-  migrated**: SOPS + age remains the selected common encrypted-Git source (chosen
-  over `git-crypt`). Today `.sops.yaml`, `secrets/terraform.env` and
-  `secrets/agent-dev.yaml` pass `sops filestatus`, private identities stay external,
-  no identity has been installed on a guest, and initial values are external. The
-  target is **one shared age identity** plus one flat `secrets/secrets.json` with
-  private material in Git-ignored `secrets/private/`; that file does not exist, the
-  migration needs a trusted SOPS binary and a reviewed change. The ignore rule for
-  `secrets/private/` now exists (`ad8ae74`), but the directory is not created yet. Terraform sensitive
-  variables/arguments are still plaintext in local state, so provider credentials
-  stay in the process environment.
+- **Secrets are consolidated but not deployed or backed up**: `.sops.yaml` has one
+  public recipient, `secrets/secrets.json` is the only tracked ciphertext (four flat
+  keys), `secrets/private/age-key.txt` is the one shared identity, and legacy material
+  sits ignored under `secrets/private/legacy/` (evidence 16). No identity has been
+  installed on a guest, `sops-nix` has not activated on a real system, and no verified
+  backup of `secrets/private/` exists — that directory is the only recovery copy.
+  Terraform sensitive variables/arguments are still plaintext in local state, so
+  provider credentials stay in the process environment via `sops exec-env`.
 - **Manual/external rebuild gaps, not solved**: local desktop toolchain installation
-  and initial secret generation are not codified; the shared private age identity is
-  not yet at the specified in-repo path `secrets/private/age-key.txt` and is not
-  independently backed up (the user plans a separate backup of that ignored material);
-  the one-time T3 desktop `Add Environment -> SSH` pairing is manual, and rebuild
-  host-key trust is TOFU (`--replace-host-key` for a reused address).
+  and initial secret generation are not codified; the shared age identity's offline
+  backup is the user's responsibility and is not yet verified; the one-time T3 desktop
+  `Add Environment -> SSH` pairing is manual, and rebuild host-key trust is TOFU
+  (`--replace-host-key` for a reused address).
 - **No zero-touch rebuild has been demonstrated**: `tools/bootstrap-agent-dev.sh`
   implements the scripted SSH-stdin age-key delivery and full switch, but it has
   never been executed against a guest. Provider OAuth flows needing a human still

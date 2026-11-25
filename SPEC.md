@@ -2,14 +2,18 @@
 
 Status: this file specifies the **intended target**. Only a transitional Debian
 VM is applied today — see "Target versus current implementation". The NixOS
-implementation is **committed work in progress on branch `nixos-agent-dev-wip`,
-unapplied**: source review and static checks pass, but no image artifact can be
-built because of an unresolved local storage read fault that intermittently returns
-wrong bytes on full-file reads, so nothing target-side has run on the VM. A
-**graphical sandbox is a mandatory target requirement and is unimplemented**
-(D9, now XFCE on X11); no GUI runtime evidence exists.
-Secrets are also still the two-file implementation: the one-shared-identity,
-single-`secrets/secrets.json` target (D5) is specified but not migrated.
+implementation is **source-complete work in progress on branch `nixos-agent-dev-wip`**:
+the flake pins, guest modules (base, OpenCode, T3, shared XFCE desktop), the
+consolidated SOPS ciphertext and the tooling pass source review and static checks, and
+the final image build (evidence 18) **failed before its integrity gates and
+publication**, so the implementation changes are not
+yet committed as an implementation commit, no artifact exists and nothing target-side
+has booted. An unresolved local storage read fault intermittently returns wrong bytes on
+full-file reads; it is **not solved** — the gate design stops bad builds, and the
+proposed next step (one targeted store-path repair plus one retry) is not approved.
+The **graphical sandbox** (D9, XFCE on X11) is statically implemented; GUI runtime
+evidence is still required and does not exist. The secrets design (D5) is now the
+implemented single-file/one-key layout, verified locally in evidence 16.
 Executed evidence, verified facts and open gaps are in `STATUS.md`; the ordered
 rebuild procedure is in `README.md`.
 
@@ -18,46 +22,50 @@ the repository root with `terraform -chdir=terraform ...`.
 
 The selected design for the NixOS guest — image build and import, ownership split,
 default tools, secrets source, per-consumer delivery and key bootstrap — is
-recorded in `docs/nixos-agent-dev-design.md`. The implementation committed on
+recorded in `docs/nixos-agent-dev-design.md`. The implementation on
 `nixos-agent-dev-wip` follows it; the document remains a design record, not evidence
 of an applied state.
 
 ## Target versus current implementation
 
-| Area | Intended target (this specification) | Current implementation (applied / committed WIP) |
+| Area | Intended target (this specification) | Current implementation (applied / source on `nixos-agent-dev-wip`) |
 | --- | --- | --- |
-| Proxmox resources | Terraform configuration in `terraform/`, local state | Applied 2026-11-25: pinned Debian image + VMID 100 `agent-dev`. Committed WIP NixOS HCL (`nixos-agent-dev-wip`) exists but is not applied |
-| Guest operating system | NixOS, declared in Git | Debian 13.8 trixie from a pinned genericcloud qcow2; a NixOS flake is committed on `nixos-agent-dev-wip`, image build blocked |
-| Guest packages, files, users, services | NixOS configuration in Git; secrets via SOPS + `sops-nix` | `cloud-init` bootstrap plus one manual `apt-get install qemu-guest-agent` over SSH; NixOS modules and SOPS ciphertext are committed on `nixos-agent-dev-wip`, never built or booted |
-| `agent-dev` role | Disposable graphical sandbox: build apps and drive/test their GUIs over SSH through screenshots and input automation (D9) | Live, deletion-protected controller VM; no GUI sandbox exists |
+| Proxmox resources | Terraform configuration in `terraform/`, local state | Applied 2026-11-25: pinned Debian image + VMID 100 `agent-dev`. NixOS HCL exists in the branch working tree but is not applied |
+| Guest operating system | NixOS, declared in Git | Debian 13.8 trixie from a pinned genericcloud qcow2; a NixOS flake is on `nixos-agent-dev-wip`; the image build failed before its gates (evidence 18) |
+| Guest packages, files, users, services | NixOS configuration in Git; secrets via SOPS + `sops-nix` | `cloud-init` bootstrap plus one manual `apt-get install qemu-guest-agent` over SSH; NixOS modules (including the XFCE desktop) and the consolidated SOPS ciphertext are in the branch, never built or booted |
+| `agent-dev` role | Disposable graphical sandbox: build apps and drive/test their GUIs over SSH through screenshots and input automation (D9) | Live, deletion-protected VM; the GUI sandbox exists only as source (D9) |
 | Any other VM | Distribution choice deferred — not specified | None |
 | Terraform backend | Local backend for now; remote backend/locking deferred (D6) | Local `terraform/terraform.tfstate` |
 
-No target item is applied or running. The committed WIP source on
-`nixos-agent-dev-wip` declares the target configuration, but it has never produced a
-verified artifact or booted. `main` is unchanged at `d7ae471`. The Debian
+No target item is applied or running. The source on `nixos-agent-dev-wip` declares the
+target configuration, but it has never produced a verified artifact or booted. `main`
+is unchanged at `d7ae471`. The Debian
 VM and its two-phase bootstrap exist only to prove the Proxmox layer; they are
 historical and will be replaced, not converted in place.
 
-## NixOS implementation status (committed WIP, unapplied)
+## NixOS implementation status (source on `nixos-agent-dev-wip`, unapplied)
 
-Committed and pushed on branch `nixos-agent-dev-wip`, and **not applied to any VM**:
+Present in the branch working tree (the implementation itself is **not yet committed**
+as an implementation commit) and **not applied to any VM**:
 
 - `flake.nix` / `flake.lock` pin nixpkgs
   `619c39f6eac5d1ed6b8f073a9414baf7034b2356` and sops-nix
   `d5abe5e53200ad48254e8e6bd95e6cef94e66577`, and define both `agent-dev-image`
-  (minimal, secret-free first boot) and `agent-dev` (full, sops-nix + T3).
+  (minimal, secret-free first boot) and `agent-dev` (full, sops-nix + T3). Both import
+  the shared `nix/modules/desktop.nix`.
 - `inventory/agent-dev.json` + `inventory/agent-dev.pub` are the shared non-secret
   guest facts read by both NixOS and Terraform.
-- `.sops.yaml` plus ciphertext `secrets/terraform.env` (operator-only) and
-  `secrets/agent-dev.yaml` (operator + guest recipient). These two files are the
-  current implementation; the target (D5) replaces them with one shared identity and
-  one `secrets/secrets.json`.
+- `.sops.yaml` (one public age recipient) and the single tracked ciphertext
+  `secrets/secrets.json` — flat JSON with `PROXMOX_VE_ENDPOINT`,
+  `PROXMOX_VE_API_TOKEN`, `PROXMOX_VE_INSECURE`, `NEURALWATT_API_KEY`. The shared
+  private identity is Git-ignored at `secrets/private/age-key.txt`; old private
+  material is preserved ignored under `secrets/private/legacy/`. Implemented and
+  verified locally (D5, evidence 16).
 - Guest modules: base system, OpenCode V2 configuration (pinned package 2.3.0,
-  model `neuralwatt/mimo-v2.6-pro`) and T3 Code headless `t3 serve` bound to
-  `127.0.0.1:3773` with a managed policy.
+  model `neuralwatt/mimo-v2.6-pro`), T3 Code headless `t3 serve` bound to
+  `127.0.0.1:3773` with a managed policy, and the XFCE desktop (D9).
 - `tools/build-agent-dev.sh` (integrity-gated image build) and
-  `tools/bootstrap-agent-dev.sh` (SSH-stdin age key, then `nixos-rebuild switch`).
+  `tools/bootstrap-agent-dev.sh` (SSH-stdin shared age key, then `nixos-rebuild switch`).
 - Terraform HCL wired to `build/agent-dev.qcow2`, the inventory, a content-hashed
   `proxmox_virtual_environment_file` upload, no cloud-init, and
   `replace_triggered_by` for later image changes.
@@ -66,13 +74,25 @@ Acceptance is deliberately split, and the split is binding:
 
 - **Source/static — PASS**: independent reviewer PASS for the NixOS, secrets and
   tools scope after corrections; `nix fmt --check`, `nix flake check`, `bash -n`,
-  `shellcheck`, SOPS `filestatus` and `git diff --check` pass; the T3 managed-policy
-  check passed; the pinned OpenCode 2.3.0 accepts the generated config.
-- **Artifact/build — BLOCKED**: unresolved local storage read fault (the store
-  content itself is intact). No valid image artifact exists; the previous one is
-  quarantined (see `STATUS.md`, evidence 12 and 15).
+  `shellcheck`, SOPS `filestatus` on `secrets/secrets.json`, `sops exec-env`,
+  `sops-nix` evaluation and `git diff --check` pass; old and new secret values matched
+  4 of 4 (evidence 16); both configurations evaluate with XFCE 4.20.4 and Firefox
+  160.0.1 (evidence 17); the T3 managed-policy check passed; the pinned OpenCode 2.3.0
+  accepts the generated config.
+- **Artifact/build — FAILED before gates**: the final build (evidence 18) could not
+  import store path `…-icu4c-78.3` (registered/cache narHash
+  `sha256-2/DeFO9YSX7Lh5237xc9iSnBrUjANwH81j1O1Lp/5cQ=` vs host read
+  `sha256-Ek6piEaIBxgzVAts5YsKtvFvCvArQLeL9SKDyWTKwcE=`, confirmed by host-side
+  `nix hash path`), so no artifact gate ran. There is no artifact, symlink, sidecar,
+  `qemu-img` result or valid replacement plan; `build/` contains only `.build.lock`.
+  The previous artifact stays quarantined (`STATUS.md`, evidence 12 and 15), and the
+  storage read fault behind it is unresolved. No repair or rerun happened; the proposed
+  next step (one targeted store-path re-download/repair plus one retry) is **not
+  approved**.
 - **Target/runtime — UNAPPLIED**: no Proxmox change, no replacement, no boot. The
   live guest is still Debian. This project is **not** fully rebuildable.
+- **GUI runtime — MISSING**: the desktop is configured in source but no session,
+  application launch, synthesized input or screenshot has been observed.
 
 The reviewed cutover sequence (A/B/C) and its exact checkpoints are in `README.md`;
 no step has been executed. A normal `terraform apply` is **forbidden** for the
@@ -84,7 +104,10 @@ initial cutover even after a valid artifact exists.
 - Intel i5-12450H, 12 logical CPUs, 31.09 GiB RAM, approximately 29.24 GiB free at inventory.
 - `local` directory storage: 83.08 GiB available; `local-lvm` LVM-thin: 1754.72 GiB available.
 - `vmbr0` is active on `nic0`, address `192.168.1.210/24`, gateway `192.168.1.1`.
-- API authentication uses the dedicated `terraform@pve!provider` token. The token is read from `~/.config/proxmox/terraform.env` (0600), never from Git or HCL literals.
+- API authentication uses the dedicated `terraform@pve!provider` token. The token is
+  read from the tracked SOPS ciphertext `secrets/secrets.json` via
+  `sops exec-env secrets/secrets.json 'terraform -chdir=terraform ...'`, never from Git
+  plaintext, HCL literals, or a home-directory env file.
 - The installed certificate is self-signed; `PROXMOX_VE_INSECURE=true` is a temporary bootstrap exception to be removed after certificate trust is configured.
 
 ## Decisions
@@ -130,10 +153,10 @@ change. The initial cutover therefore uses the reviewed A/B/C sequence in
 replacement is applied only from an inspected saved `-replace` plan, and the
 guards are restored before the final no-change plan.
 
-### D5 — Selected secrets design: SOPS + age, one shared identity, one encrypted file
+### D5 — Secrets design: SOPS + age, one shared identity, one encrypted file
 
-(Selected and specified. **Not implemented**: the committed WIP source still uses the
-older two-recipient, two-file layout, described at the end of this decision.)
+(Implemented locally; evidence 16. `sops filestatus`, `sops exec-env` and `sops-nix`
+evaluation pass, and the pre-migration values matched 4 of 4.)
 
 Chosen over `git-crypt`, which decrypts whole files transparently — pushing plaintext
 toward the Nix store and the checkout — and has no activation-time delivery:
@@ -143,28 +166,34 @@ toward the Nix store and the checkout — and has no activation-time delivery:
 - **One shared age identity** decrypts everything, and there is exactly one encrypted
   payload: tracked `secrets/secrets.json`. It is deliberately **flat JSON** so both
   `sops exec-env` (Terraform provider variables) and `sops-nix` (guest keys) can
-  consume it without a format conversion. It initially holds the Proxmox and
-  Neuralwatt provider credentials, and later homelab credentials go there too.
-- Only the **public** recipient metadata (`.sops.yaml`) and the ciphertext are
-  committed.
-- All local private and plaintext inputs are consolidated inside this repository
-  under `secrets/private/`, which must be Git-ignored — especially
-  `secrets/private/age-key.txt`. A project secret or config input should not live in
-  an unrelated home-directory path.
+  consume it without a format conversion. It currently holds
+  `PROXMOX_VE_ENDPOINT`, `PROXMOX_VE_API_TOKEN`, `PROXMOX_VE_INSECURE` and
+  `NEURALWATT_API_KEY`; later homelab credentials go there too.
+- Only the **public** recipient metadata (`.sops.yaml`, one `age1…` recipient) and the
+  ciphertext are committed.
+- All local private and plaintext inputs are consolidated inside this repository under
+  `secrets/private/`, which is Git-ignored — `age-key.txt` is the single shared
+  identity (mode 0600), and the superseded operator/guest age keys plus the old
+  `terraform.env` are preserved there under `legacy/`. The old home-directory key paths
+  and the two old ciphertext files are gone. A project secret or config input should not
+  live in an unrelated home-directory path.
 - Non-secret provider settings (endpoints, model names, feature flags, service
   enablement) stay plaintext Git configuration/inventory.
 - Plaintext secrets must never appear in the Nix store, in `cloud-init`, in
-  Terraform state, or in logs — a requirement on the design, not a current property.
+  Terraform state, or in logs — a requirement on the design, and the reason delivery is
+  `sops exec-env` / `sops-nix` rather than checked-in plaintext files.
 - Delivery remains platform-specific (see `docs/nixos-agent-dev-design.md` §4);
   `sops-nix` is only the NixOS path.
 
 Security tradeoff, stated plainly: with one shared identity, anyone who obtains the
 VM's age key **and** the ciphertext can decrypt every secret in the file, including
 the Proxmox API token. No per-consumer compartmentalisation remains. The user chose
-that loss of isolation in exchange for simplicity. The ignored private material is
-also the only copy until the user backs it up outside the repository.
+that loss of isolation in exchange for simplicity. The corollary is a backup
+obligation: `secrets/private/` is the only copy of the identity, it is not in Git, and
+losing it makes every committed secret unrecoverable. Backing that directory up
+off-repository is a documented requirement of this design, not a nicety.
 
-Target operator commands, once the migration exists (the identity path is in-repo):
+Operator commands (the identity path is in-repo):
 
 ```sh
 SOPS_AGE_KEY_FILE=secrets/private/age-key.txt sops edit secrets/secrets.json
@@ -172,16 +201,13 @@ SOPS_AGE_KEY_FILE=secrets/private/age-key.txt sops decrypt secrets/secrets.json
 ```
 
 `sops decrypt` prints plaintext to the terminal: treat its output as a secret and
-never paste or log it.
+never paste, log or commit it. Day-to-day use is
+`sops exec-env secrets/secrets.json 'terraform -chdir=terraform ...'`, which keeps
+credentials in the process environment only.
 
-Current implementation, unchanged as of this decision: `.sops.yaml` holds two public
-recipients (operator and `agent-dev`), ciphertext lives in `secrets/terraform.env`
-(operator-only) and `secrets/agent-dev.yaml` (operator + guest), both pass
-`sops filestatus`, and the private identities are external
-(`~/.config/sops/age/keys.txt`, `~/.config/homelab-proxmox/age/agent-dev.txt`).
-**No migration to the single file or the in-repo key path has happened.** It needs a
-trusted SOPS binary and a reviewed migration, and `secrets/private/` neither exists
-nor is covered by an ignore rule today.
+Rotating the shared identity means generating a new age key, updating the single
+recipient in `.sops.yaml`, and re-encrypting `secrets/secrets.json`; a guest rebuild
+receives the same shared key, never a narrower one.
 
 Scope is cross-platform, not guest-specific. The same encrypted-Git source must
 serve every consumer in this project. The per-consumer delivery mechanism is
@@ -222,7 +248,7 @@ those providers are secrets and follow D5.
 The selected T3 deployment path is recorded in `docs/nixos-agent-dev-design.md`
 §2: headless `t3 serve`, using T3's OpenCode driver so OpenCode owns provider
 credentials, with non-secret configuration plaintext in Git and credentials
-encrypted. The committed WIP implementation selects loopback `t3 serve` on
+encrypted. The implementation selects loopback `t3 serve` on
 `127.0.0.1:3773` plus a managed policy (design §2); those units, ports and exposure
 are static source, not runtime-verified behaviour.
 
@@ -242,11 +268,22 @@ Browsers and framework runtimes are added as needed through Nix, never by ad-hoc
 in-guest installs. Any remote-access path must remain loopback-only or SSH-tunnelled;
 a LAN-exposed remote desktop service is rejected.
 
+Implemented in shared source, `nix/modules/desktop.nix`, imported by **both**
+`agent-dev-image` and `agent-dev` (evidence 17):
+
+- X11 with the XFCE desktop manager, resolved as **XFCE 4.20.4** at the pinned
+  nixpkgs revision.
+- LightDM with `defaultSession = "xfce"` and autologin of `agent`, so the VM console
+  gets the normal XFCE session and its session bus without anyone logging in.
+- `xdotool` (input synthesis and window queries), `maim` (X11 screenshots), `xclip`
+  (clipboard), Firefox **160.0.1** (web-app tests), plus `xfce4-terminal` from the XFCE
+  module.
+- No Xvfb, Openbox, RDP, VNC or x11vnc is configured; the module opens no network
+  listener and the SSH restrictions are unchanged (key-only `agent` login).
+
 Rejected: the previous Xvfb + Openbox + optional `x11vnc` virtual-screen approach,
-and RDP. Exact NixOS display-manager, autologin/console, session and remote-access
-wiring must be verified against the pinned nixpkgs revision during implementation; no
-option names are asserted here. **Nothing is implemented today and no GUI runtime
-evidence exists.**
+and RDP. **Nothing has run**: no session, application launch, input effect or
+screenshot has been observed, so the GUI gate below is still open.
 
 ## Base guest configuration (target)
 
@@ -262,18 +299,22 @@ evidence exists.**
 5. QEMU guest agent enabled, so Proxmox reports the guest address.
 6. Default packages/tools and services declared in the NixOS configuration,
    including the D8 required tools and the D9 graphical session with its
-   screenshot/input tooling.
+   screenshot/input tooling; that session is implemented in `nix/modules/desktop.nix`
+   but is not runtime-verified.
 7. Deletion protection from both Proxmox and Terraform (D4).
 
 Guest resource sizing stays at 8 vCPU, 12 GiB RAM, 200 GiB thin system disk unless
-a later change justifies otherwise.
+a later change justifies otherwise. The **image** root filesystem is 16 GiB
+(`virtualisation.diskSize = 16384`) so the XFCE/X11/Firefox closure fits; the guest
+grows the partition and filesystem to the 200 GiB disk on first boot.
 
 ## Resource scope
 
 1. A pinned, self-built NixOS qcow2 uploaded from a local path with
    `proxmox_virtual_environment_file` and imported into the VM, checksum-verified at
-   upload (`docs/nixos-agent-dev-design.md` §1). The committed WIP HCL implements
-   this path against `build/agent-dev.qcow2`, but no valid artifact exists yet. The
+   upload (`docs/nixos-agent-dev-design.md` §1). The HCL implements
+   this path against `build/agent-dev.qcow2`; the evidence-18 build failed before its
+   gates and no valid artifact exists. The
    current pinned Debian download belongs to the transitional implementation and is
    not the target artifact.
 2. `proxmox_virtual_environment_vm.agent_dev`: VMID 100, `local-lvm`, `vmbr0`,
@@ -287,9 +328,10 @@ a later change justifies otherwise.
 
 ### Before any apply
 
-- From the repository root: `terraform -chdir=terraform fmt -check -diff`,
-  `terraform -chdir=terraform validate`, and
-  `terraform -chdir=terraform plan -detailed-exitcode -input=false` succeed.
+- From the repository root, each command wrapped as
+  `sops exec-env secrets/secrets.json 'terraform -chdir=terraform ...'`:
+  `fmt -check -diff`, `validate`, and
+  `plan -detailed-exitcode -input=false` succeed.
 - The plan shows only the intended resources and never prints the API token, the
   SSH private key, or a secrets value.
 - The pinned nixpkgs revision, the built image artifact and its checksum are
@@ -297,14 +339,18 @@ a later change justifies otherwise.
 - The user reviews the plan and confirms `192.168.1.211` or selects a replacement.
 
 Static/source acceptance is necessary but not sufficient: the source checks in
-`README.md` pass, while the artifact gate is currently failing. GUI acceptance is
-runtime-only and cannot be satisfied statically.
+`README.md` pass, while the artifact gate has not been reached (evidence 18 failed
+inside `nix build`) and the
+storage read fault behind it is unresolved. GUI acceptance is runtime-only and cannot
+be satisfied statically.
 
 ### Before the initial cutover
 
 - A verified artifact exists: `tools/build-agent-dev.sh` succeeded, the store's
   registered NAR hash equals the computed hash, two SHA256 reads agree, and
-  `qemu-img check` is clean. A quarantined store path is never uploaded or booted.
+  `qemu-img check` is clean. A quarantined store path is never uploaded or booted. A
+  build that hits any mismatch must stop; a pass does not retroactively declare the
+  read fault solved.
 - The replacement is the explicit saved `-replace` plan from cutover step B, not a
   normal `apply`, and it shows exactly the VM delete+create plus the old Debian
   download deletion and new Nix image creation.
@@ -323,12 +369,15 @@ runtime-only and cannot be satisfied statically.
 - T3 Code server and OpenCode V2 are installed by default with their non-secret
   provider configuration present; no plaintext secret exists in the Nix store,
   state, `cloud-init`, or logs.
-- **GUI runtime evidence (mandatory, none exists today)**: the XFCE on X11 session is
-  active as `agent` with its session bus; a simple GUI application launches on that
-  display; a harmless synthesized input produces an observable effect; a captured
-  screenshot artifact is non-blank; any remote-access path is loopback-only or
-  SSH-tunnelled; and a session/service restart plus an idempotent Nix redeploy retain
-  the declared GUI configuration.
+- **GUI runtime evidence (mandatory; statically configured, none observed)**: the
+  XFCE on X11 session is active as `agent` with its session bus; a simple GUI
+  application launches on that display; a harmless synthesized input produces an
+  observable effect; a captured screenshot artifact (e.g. `maim`) is non-blank; any
+  remote-access path is loopback-only or SSH-tunnelled; and a session/service restart
+  plus an idempotent Nix redeploy retain the declared GUI configuration.
+- Guest secrets arrive through `sops-nix` from `secrets/secrets.json` into
+  root-controlled `/run/secrets` using the shared identity installed by
+  `tools/bootstrap-agent-dev.sh`; nothing decrypted appears in the Nix store.
 - The one-time desktop `Add Environment -> SSH` pairing to `agent@192.168.1.211` is
   done; later rebuild pairing is automatic over SSH.
 - A destroy plan is still rejected by the lifecycle policy.
