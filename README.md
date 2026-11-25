@@ -5,10 +5,12 @@ configuration for `agent-dev`.
 
 Current reality, stated plainly: Terraform manages one **transitional** Debian VM
 (VMID 100, `agent-dev`) that was applied on 2026-11-25. The NixOS guest is
-implemented as **uncommitted, unapplied work in progress**: the flake pins, guest
-modules, SOPS ciphertext, build/bootstrap scripts and Terraform wiring exist and
-pass source review, but a local Nix store integrity failure blocks the image
-artifact, so no valid target-side artifact has been produced, applied or booted.
+implemented as **committed work in progress on branch `nixos-agent-dev-wip`,
+unapplied**: the flake pins, guest modules, SOPS ciphertext, build/bootstrap
+scripts and Terraform wiring are committed and pushed there and pass source
+review, but a local Nix store integrity failure blocks the image artifact, so no
+valid target-side artifact has been produced, applied or booted. `main` remains at
+`d7ae471`, which predates this implementation.
 See `SPEC.md` for the target, `STATUS.md` for what is applied and blocked, and
 `docs/nixos-agent-dev-design.md` for the design. This repository cannot yet rebuild
 the intended guest from scratch, and the live VM is still Debian.
@@ -24,18 +26,18 @@ the intended guest from scratch, and the live VM is still Debian.
 | `terraform/terraform.tfstate`, `terraform/terraform.tfstate.backup` | Local state, mode 0600, Git-ignored |
 | `terraform/.terraform/` | Initialized provider/backend metadata, Git-ignored |
 | `flake.nix`, `flake.lock` | Pinned NixOS inputs; `agent-dev-image` (minimal first boot) and `agent-dev` (full) |
-| `nix/` | Guest modules and both host configurations (uncommitted, unapplied) |
+| `nix/` | Guest modules and both host configurations (committed WIP on `nixos-agent-dev-wip`, unapplied) |
 | `inventory/` | Non-secret guest facts and `agent` SSH public key, shared by NixOS and Terraform |
 | `secrets/terraform.env`, `secrets/agent-dev.yaml` | SOPS ciphertext only: Terraform env (operator) and guest secrets (operator + guest) |
 | `tools/build-agent-dev.sh`, `tools/bootstrap-agent-dev.sh` | Integrity-gated image build; later SSH-stdin age key plus full switch |
 | `build/` | Git-ignored build output; currently no valid artifact |
-| `docs/nixos-agent-dev-design.md` | Selected NixOS provisioning, tooling, secrets and bootstrap design (implementation exists uncommitted, blocked) |
+| `docs/nixos-agent-dev-design.md` | Selected NixOS provisioning, tooling, secrets and bootstrap design (implementation committed on `nixos-agent-dev-wip`, blocked and unapplied) |
 | `SPEC.md`, `STATUS.md` | Intended state, observed state |
 
 All Terraform commands are run from the repository root with
 `terraform -chdir=terraform ...`.
 
-## Target architecture (uncommitted, unapplied)
+## Target architecture (committed WIP on `nixos-agent-dev-wip`, unapplied)
 
 | Layer | Owns |
 | --- | --- |
@@ -44,10 +46,10 @@ All Terraform commands are run from the repository root with
 | SOPS + age (`.sops.yaml`, `secrets/`) | Common encrypted-secrets source in Git for Terraform credentials, NixOS guests, containers, and Kubernetes; plaintext never in Nix store, cloud-init, state, or logs |
 
 Required default guest tools: **T3 Code server** and **OpenCode V2**, with
-provider-ready non-secret configuration in Git. The uncommitted modules configure
-OpenCode 2.3.0 and `t3 serve` on loopback `127.0.0.1:3773` with a managed policy;
-they are source only, not running anywhere. Distribution choice for any VM other
-than `agent-dev` is deferred.
+provider-ready non-secret configuration in Git. The WIP modules committed on
+`nixos-agent-dev-wip` configure OpenCode 2.3.0 and `t3 serve` on loopback
+`127.0.0.1:3773` with a managed policy; they are source only, not running
+anywhere. Distribution choice for any VM other than `agent-dev` is deferred.
 
 ## Pinned versions
 
@@ -62,7 +64,7 @@ than `agent-dev` is deferred.
   - sha512: `76488ba3bea2349cc595fedad7748b8ba98d6b36da398eaf2bbbae3db896ba1017d4ff41cd277926784cef2c1c11145a0d600f9b4afde9b8f174d698db0cda03`
   - from https://cloud.debian.org/images/cloud/trixie/20261123-2671/SHA512SUMS
   - Proxmox re-verifies the same sha512 during download (`checksum_algorithm = "sha512"`).
-- NixOS source inputs (uncommitted): nixpkgs
+- NixOS source inputs (committed WIP on `nixos-agent-dev-wip`): nixpkgs
   `619c39f6eac5d1ed6b8f073a9414baf7034b2356`, sops-nix
   `d5abe5e53200ad48254e8e6bd95e6cef94e66577` (nixpkgs follows).
 - Guest tools in that revision: OpenCode `2.3.0`, T3 Code `0.1.8`; the configured
@@ -193,11 +195,11 @@ yet rebuildable.
    memtest, `fsck` or reboot has been approved or performed. A verified artifact and
    a clean rebuild are prerequisites for step 8.
 7. **PARTIAL — secrets source exists as ciphertext only** — `.sops.yaml` and the two
-   ciphertext files are in the uncommitted tree and pass `sops filestatus`, but no
-   private identity is committed. Initial secret values and the operator recovery
-   key remain external, human-held inputs; the recovery copy is **not yet
-   independently backed up**. Local desktop toolchain installation and initial
-   secret generation are not yet codified and remain rebuild gaps. Non-secret
+   ciphertext files are committed on `nixos-agent-dev-wip` and pass
+   `sops filestatus`, but no private identity is committed. Initial secret values
+   and the operator recovery key remain external, human-held inputs; the recovery
+   copy is **not yet independently backed up**. Local desktop toolchain installation
+   and initial secret generation are not yet codified and remain rebuild gaps. Non-secret
    provider settings stay in plaintext Git; Terraform sensitive values would still
    be plaintext in local state, so provider credentials stay in the process
    environment.
@@ -290,7 +292,8 @@ held `ipv4_addresses = [["127.0.0.1"], ["192.168.1.211"]]` plus
 ## Current limitations
 
 - **Target guest unapplied and its artifact blocked.** The guest is Debian. The
-  uncommitted NixOS source exists and passes source review, but a local Nix store
+  WIP NixOS source is committed on `nixos-agent-dev-wip` and passes source review,
+  but a local Nix store
   integrity failure blocks the image, so steps 5–7 of the fresh-start procedure
   remain blocked and nothing target-side has booted.
 - **Host storage integrity is an open blocker.** NAR/content mismatches occur on
@@ -304,11 +307,12 @@ held `ipv4_addresses = [["127.0.0.1"], ["192.168.1.211"]]` plus
   deferred follow-up.
 - **Secrets source exists as ciphertext, not as a deployed path.** SOPS + age is
   the chosen common encrypted-Git source (`docs/nixos-agent-dev-design.md` §3–§5).
-  `.sops.yaml`, `secrets/terraform.env` and `secrets/agent-dev.yaml` exist
-  uncommitted and pass `sops filestatus`; private identities stay outside Git. No
-  identity has been deployed to a guest, the initial values are still external, and
-  the operator recovery copy is not independently backed up. Local desktop
-  toolchain installation and initial secret generation are not codified yet.
+  `.sops.yaml`, `secrets/terraform.env` and `secrets/agent-dev.yaml` are
+  committed on `nixos-agent-dev-wip` and pass `sops filestatus`; private
+  identities stay outside Git. No identity has been deployed to a guest, the
+  initial values are still external, and the operator recovery copy is not
+  independently backed up. Local desktop toolchain installation and initial secret
+  generation are not codified yet.
 - **Terraform state can hold plaintext.** Sensitive variables and sensitive resource
   arguments are plaintext in local state; provider credentials must stay in the
   process environment, never become resource/state inputs.

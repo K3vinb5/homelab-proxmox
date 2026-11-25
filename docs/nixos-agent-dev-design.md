@@ -1,10 +1,11 @@
 # NixOS `agent-dev` provisioning and secrets design
 
-Status: **design record, now backed by uncommitted source; nothing is applied.**
-The live guest is still the transitional Debian VM applied on 2026-11-25. The
-flake, guest modules, SOPS ciphertext, scripts and Terraform wiring exist in the
-working tree and pass source review, but a local Nix store integrity failure blocks
-the image artifact, so no valid target-side artifact exists and nothing has booted.
+Status: **design record, now backed by committed WIP source on branch
+`nixos-agent-dev-wip`; nothing is applied.** The live guest is still the transitional
+Debian VM applied on 2026-11-25. The flake, guest modules, SOPS ciphertext, scripts
+and Terraform wiring are committed and pushed on that branch and pass source
+review, but a local Nix store integrity failure blocks the image artifact, so no
+valid target-side artifact exists and nothing has booted.
 `SPEC.md` holds the intended target, `STATUS.md` the executed state, `README.md` the
 ordered procedure. This document still exists so the next change implements a
 reviewed design instead of re-deriving one.
@@ -13,7 +14,7 @@ Scope of this document: how `agent-dev` (VMID 100) gets a NixOS image, who owns
 which layer, which tools ship by default, and how secrets reach each consumer. It
 is not an implementation guide and contains no commands to apply.
 
-## Implementation status (uncommitted, unapplied)
+## Implementation status (committed WIP on `nixos-agent-dev-wip`, unapplied)
 
 - **Source PASS**: an independent reviewer passed the NixOS, secrets and tools
   scope after corrections. `nix fmt --check`, `nix flake check`, `bash -n`,
@@ -33,10 +34,10 @@ is not an implementation guide and contains no commands to apply.
 
 | Area | Currently applied / verified | This design |
 | --- | --- | --- |
-| Guest OS | Debian 13.8 from a pinned genericcloud qcow2 | NixOS from a self-built, pinned qcow2 — **source uncommitted, image blocked** |
-| Image source | `proxmox_download_file` from cloud.debian.org | Local artifact upload via `proxmox_virtual_environment_file` — **HCL exists uncommitted, no artifact** |
-| Guest configuration | cloud-init seed + one manual `apt-get install qemu-guest-agent` | NixOS flake in Git owns users, SSH, network, packages, services — **modules exist uncommitted, never built** |
-| Terraform VM resource | `proxmox_virtual_environment_vm`, ovmf/q35, guards on | Same resource; Debian download and `initialization {}` removed — **HCL exists uncommitted, never applied** |
+| Guest OS | Debian 13.8 from a pinned genericcloud qcow2 | NixOS from a self-built, pinned qcow2 — **WIP source committed, image blocked** |
+| Image source | `proxmox_download_file` from cloud.debian.org | Local artifact upload via `proxmox_virtual_environment_file` — **HCL is committed WIP, no artifact** |
+| Guest configuration | cloud-init seed + one manual `apt-get install qemu-guest-agent` | NixOS flake in Git owns users, SSH, network, packages, services — **modules are committed WIP, never built** |
+| Terraform VM resource | `proxmox_virtual_environment_vm`, ovmf/q35, guards on | Same resource; Debian download and `initialization {}` removed — **HCL is committed WIP, never applied** |
 | Secrets source | `~/.config/proxmox/terraform.env` (0600) only | SOPS + age encrypted in Git for every consumer — **ciphertext exists, no deployed identity** |
 | Default tools | None of them | OpenCode V2 (2.3.0) + T3 Code server (0.1.8) — **configured in source, never started** |
 | Deletion guards | `protection = true`, `prevent_destroy = true` | Unchanged until the reviewed A/B/C cutover |
@@ -50,7 +51,7 @@ import it.
   (`qemu-efi` variant) through the NixOS image modules
   ([`nixos/modules/image/images.nix`](https://github.com/NixOS/nixpkgs/blob/master/nixos/modules/image/images.nix),
   [`nixos-rebuild build-image`](https://nixos.org/manual/nixos/stable/#sec-image-nixos-rebuild-build-image)).
-  The uncommitted implementation uses
+  The committed WIP implementation uses
   `nixosConfigurations.agent-dev-image.config.system.build.images.qemu-efi`; the
   build itself is blocked by host store integrity, not by source selection.
 - The built artifact is checksummed and uploaded from a local path with
@@ -101,8 +102,8 @@ quarantined artifact may be promoted.
   verification.
 - T3 runs headless via `t3 serve`, its supported server entrypoint
   ([T3 user docs](https://github.com/pingdotgg/t3code/tree/main/docs/user)). The
-  uncommitted unit, flags and environment are taken from the pinned package's CLI;
-  they have not been run.
+  committed unit, flags and environment on `nixos-agent-dev-wip` are taken from the
+  pinned package's CLI; they have not been run.
 - T3 uses its **OpenCode driver**, so OpenCode owns LLM provider credentials and T3
   needs no duplicate Claude/Codex logins. OpenCode's own configuration is therefore
   the single auth point ([config](https://opencode.ai/docs/config),
@@ -110,7 +111,7 @@ quarantined artifact may be promoted.
 - Split: non-secret provider/model/policy/feature-flag configuration is plaintext
   in Git; credentials are SOPS-encrypted values (section 3). T3 policy is
   readable configuration and must never contain a secret.
-- **Specified in uncommitted source, not runtime-verified:** loopback-only
+- **Specified in committed WIP source, not runtime-verified:** loopback-only
   `t3 serve` on `127.0.0.1:3773`, a managed policy at `/etc/t3code/policy.json`,
   OpenCode's `/etc/opencode/opencode.json`, and a one-time desktop
   `Add Environment -> SSH` pairing. Client authentication beyond loopback/SSH and
@@ -137,13 +138,13 @@ external and not yet independently backed up.
 **Rejected:** `git-crypt`. It decrypts whole files transparently in the working
 tree, offers no per-recipient model for several consumers, and has no
 activation-time delivery — it pushes plaintext toward the Nix store and the
-working tree instead of a runtime-only path.
+checkout instead of a runtime-only path.
 
 ## 4. Delivery per consumer
 
 | Consumer | Selected mechanism | Today |
 | --- | --- | --- |
-| Terraform CLI / Proxmox provider | `sops exec-env` injects decrypted values into the process environment ([SOPS advanced usage](https://getsops.io/docs/usage/advanced/)); provider auth stays environment-only, so the token never becomes HCL or state input | ciphertext `secrets/terraform.env` exists uncommitted; the shell still sources `~/.config/proxmox/terraform.env` (0600) |
+| Terraform CLI / Proxmox provider | `sops exec-env` injects decrypted values into the process environment ([SOPS advanced usage](https://getsops.io/docs/usage/advanced/)); provider auth stays environment-only, so the token never becomes HCL or state input | ciphertext `secrets/terraform.env` is committed WIP; the shell still sources `~/.config/proxmox/terraform.env` (0600) |
 | NixOS guest | `sops-nix` decrypts at activation into root-controlled `/run/secrets`, outside the Nix store ([sops-nix](https://github.com/Mic92/sops-nix)) | ciphertext exists; no identity deployed, `sops-nix` never activated |
 | Standalone container VMs (future) | Root-only runtime secret files written from decrypted values, or Compose `secrets:` / Podman secrets ([Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/)) | no container VM exists |
 | Kubernetes (only if later selected) | Supported GitOps SOPS decryption, e.g. Flux `decryption` with SOPS/age ([Flux SOPS](https://fluxcd.io/flux/guides/mozilla-sops/)) | not adopted, not planned now |

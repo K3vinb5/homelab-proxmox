@@ -5,21 +5,20 @@ Last executed: 2026-11-25. Machine: desktop → Proxmox VE 9.2.41 `pve` at
 
 Current guest is a **transitional Debian 13** VM. The NixOS target (configured from
 Git, T3 Code server + OpenCode V2 by default, SOPS-based secrets) now exists as
-**uncommitted, unapplied source**: source review and static checks pass, but a local
-Nix store integrity failure blocks the image artifact, so no valid target-side
-artifact has been produced, applied or booted. This file records what was actually
-executed and
-verified, and separates that from source-only acceptance. Terraform files live in
-`terraform/` and every command runs from the repository root as
-`terraform -chdir=terraform ...`.
+**committed WIP source on `nixos-agent-dev-wip`, unapplied**: source review and
+static checks pass, but a local Nix store integrity failure blocks the image
+artifact, so no valid target-side artifact has been produced, applied or booted.
+This file records what was actually executed and verified, and separates that from
+source-only acceptance. Terraform files live in `terraform/` and every command runs
+from the repository root as `terraform -chdir=terraform ...`.
 
-## 2026-11-25 — NixOS implementation (uncommitted, unapplied)
+## 2026-11-25 — NixOS implementation (committed WIP, unapplied)
 
-Work exists only in the working tree; nothing was committed, pushed or applied. **No
-Proxmox or guest change occurred during this work**, and the live VM is still the
-Debian guest described below.
+Work is committed and pushed on branch `nixos-agent-dev-wip`; `main` remains at
+`d7ae471`. **No Proxmox or guest change occurred during this work** and nothing was
+applied; the live VM is still the Debian guest described below.
 
-Present but uncommitted:
+Committed on that branch:
 
 - `flake.nix` / `flake.lock` pin nixpkgs
   `619c39f6eac5d1ed6b8f073a9414baf7034b2356` and sops-nix
@@ -52,6 +51,20 @@ corrections.
 
 This is **not** runtime acceptance: no image was booted, no guest was contacted, and
 no T3/OpenCode service or provider-authenticated request ran.
+
+### Publication — committed and pushed (WIP branch)
+
+| Check | Result |
+| --- | --- |
+| Branch | `nixos-agent-dev-wip`, created from `main` at `d7ae471` |
+| Commits | `Implement NixOS agent configuration (WIP)`, then a documentation-only publication record |
+| Staged scope | 22 intended source/docs files; no build output, state, plan, plaintext env or private key |
+| `git diff --cached --check` | clean |
+| Remote head `refs/heads/nixos-agent-dev-wip` | equals local HEAD |
+| `main` local and remote | unchanged at `d7ae471` |
+
+Publishing the branch changed no infrastructure state: no apply, destroy, build,
+upload or boot. The artifact blocker is unchanged.
 
 ### Artifact/build — BLOCKED (local Nix store integrity)
 
@@ -166,7 +179,7 @@ still unverified.
 ## Decisions recorded (2026-11-25)
 
 Recorded in `SPEC.md`; none of the target items below is applied, though source
-now exists uncommitted where noted:
+now exists as committed WIP on `nixos-agent-dev-wip` where noted:
 
 - Only `agent-dev` targets NixOS; other VM distro choices are deferred.
 - Terraform owns Proxmox resources; the NixOS configuration owns the guest OS,
@@ -179,13 +192,13 @@ now exists uncommitted where noted:
 - T3 Code server and OpenCode V2 are required default tools in the target guest,
   with non-secret provider configuration in Git. The selected deployment — headless
   `t3 serve`, with T3's OpenCode driver so OpenCode owns provider credentials — is in
-  `docs/nixos-agent-dev-design.md` §2. The uncommitted source specifies loopback
+  `docs/nixos-agent-dev-design.md` §2. The committed WIP source specifies loopback
   `t3 serve` on 3773 and a managed policy; runtime remains unverified.
 - SOPS + age is the **selected** common encrypted-Git secrets source (not
   `git-crypt`), scoped beyond the guest to Terraform provider credentials and future
   container/Kubernetes VMs. Per-platform delivery and the scripted age-key bootstrap
-  are specified in `docs/nixos-agent-dev-design.md` §4–§5, exist partly in uncommitted
-  source, and are not deployed.
+  are specified in `docs/nixos-agent-dev-design.md` §4–§5, exist partly in WIP
+  source committed on `nixos-agent-dev-wip`, and are not deployed.
 - Local Terraform backend/state remains; remote backend and locking are deferred.
   No hardening pass: `required_version`, `ignore_changes`, provider
   privileges/TLS, CI, and scanners are unchanged.
@@ -193,7 +206,8 @@ now exists uncommitted where noted:
 ## Live VM (verified via API and inside the guest)
 
 Transitional Debian guest, unchanged by the 2026-11-25 implementation work. The
-NixOS target exists only as uncommitted source and has never booted here.
+NixOS target exists only as committed WIP source on `nixos-agent-dev-wip` and has
+never booted here.
 
 - VMID 100, `agent-dev`, `status=running`, `qmpstatus=running`, `onboot=1`, `protection=1`.
 - 8 vCPU (`cores=8`, `sockets=1`, CPU type `x86-64-v2-AES`), `memory=12288` MiB.
@@ -272,14 +286,15 @@ arguments and connected on the first attempt of the retry
 ## Unresolved / follow-ups
 
 - **Target guest unbuilt and unapplied**: the NixOS flake, modules, SOPS ciphertext
-  and tooling exist uncommitted and pass source review, but the local Nix store
+  and tooling are committed on `nixos-agent-dev-wip` and pass source review, but the
+  local Nix store
   integrity failure blocks the image. The project is not yet rebuildable to the
   intended state (`README.md` "Fresh-start procedure", steps 5–7).
 - **Host storage integrity blocks the build**: quarantined qcow2, unrelated NAR
   mismatches and an `hwdb.bin` failure in the clean build. Diagnosis is read-only and
   incomplete; no hardware failure is proven, and no store deletion, memtest, `fsck`
   or reboot is approved.
-- **T3 Code / OpenCode exist as source, not runtime**: the uncommitted headless
+- **T3 Code / OpenCode exist as source, not runtime**: the committed WIP headless
   `t3 serve` (loopback 3773, managed policy, OpenCode driver) and pinned OpenCode
   2.3.0 config pass static checks, including the T3 `policy check`. No service has
   started, no guest has booted, and no provider-authenticated request has run.

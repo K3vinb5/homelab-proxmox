@@ -2,9 +2,10 @@
 
 Status: this file specifies the **intended target**. Only a transitional Debian
 VM is applied today — see "Target versus current implementation". The NixOS
-implementation exists as **uncommitted, unapplied work in progress**: source
-review and static checks pass, but no image artifact can be built because of a
-local Nix store integrity failure, so nothing target-side has run on the VM.
+implementation is **committed work in progress on branch `nixos-agent-dev-wip`,
+unapplied**: source review and static checks pass, but no image artifact can be
+built because of a local Nix store integrity failure, so nothing target-side has run
+on the VM.
 Executed evidence, verified facts and open gaps are in `STATUS.md`; the ordered
 rebuild procedure is in `README.md`.
 
@@ -13,29 +14,30 @@ the repository root with `terraform -chdir=terraform ...`.
 
 The selected design for the NixOS guest — image build and import, ownership split,
 default tools, secrets source, per-consumer delivery and key bootstrap — is
-recorded in `docs/nixos-agent-dev-design.md`. The uncommitted implementation
-follows it; the document remains a design record, not evidence of an applied
-state.
+recorded in `docs/nixos-agent-dev-design.md`. The implementation committed on
+`nixos-agent-dev-wip` follows it; the document remains a design record, not evidence
+of an applied state.
 
 ## Target versus current implementation
 
-| Area | Intended target (this specification) | Current implementation (applied / uncommitted) |
+| Area | Intended target (this specification) | Current implementation (applied / committed WIP) |
 | --- | --- | --- |
-| Proxmox resources | Terraform configuration in `terraform/`, local state | Applied 2026-11-25: pinned Debian image + VMID 100 `agent-dev`. Uncommitted NixOS HCL exists but is not applied |
-| Guest operating system | NixOS, declared in Git | Debian 13.8 trixie from a pinned genericcloud qcow2; an uncommitted NixOS flake exists, image build blocked |
-| Guest packages, files, users, services | NixOS configuration in Git; secrets via SOPS + `sops-nix` | `cloud-init` bootstrap plus one manual `apt-get install qemu-guest-agent` over SSH; NixOS modules and SOPS ciphertext exist uncommitted, never built or booted |
+| Proxmox resources | Terraform configuration in `terraform/`, local state | Applied 2026-11-25: pinned Debian image + VMID 100 `agent-dev`. Committed WIP NixOS HCL (`nixos-agent-dev-wip`) exists but is not applied |
+| Guest operating system | NixOS, declared in Git | Debian 13.8 trixie from a pinned genericcloud qcow2; a NixOS flake is committed on `nixos-agent-dev-wip`, image build blocked |
+| Guest packages, files, users, services | NixOS configuration in Git; secrets via SOPS + `sops-nix` | `cloud-init` bootstrap plus one manual `apt-get install qemu-guest-agent` over SSH; NixOS modules and SOPS ciphertext are committed on `nixos-agent-dev-wip`, never built or booted |
 | `agent-dev` role | Disposable test target for the NixOS design | Live, deletion-protected controller VM |
 | Any other VM | Distribution choice deferred — not specified | None |
 | Terraform backend | Local backend for now; remote backend/locking deferred (D6) | Local `terraform/terraform.tfstate` |
 
-No target item is applied or running. The uncommitted source declares the target
-configuration, but it has never produced a verified artifact or booted. The Debian
+No target item is applied or running. The committed WIP source on
+`nixos-agent-dev-wip` declares the target configuration, but it has never produced a
+verified artifact or booted. `main` is unchanged at `d7ae471`. The Debian
 VM and its two-phase bootstrap exist only to prove the Proxmox layer; they are
 historical and will be replaced, not converted in place.
 
-## NixOS implementation status (uncommitted)
+## NixOS implementation status (committed WIP, unapplied)
 
-Present in the working tree, not committed and **not applied to any VM**:
+Committed and pushed on branch `nixos-agent-dev-wip`, and **not applied to any VM**:
 
 - `flake.nix` / `flake.lock` pin nixpkgs
   `619c39f6eac5d1ed6b8f073a9414baf7034b2356` and sops-nix
@@ -121,7 +123,9 @@ change. The initial cutover therefore uses the reviewed A/B/C sequence in
 replacement is applied only from an inspected saved `-replace` plan, and the
 guards are restored before the final no-change plan.
 
-### D5 — Selected secrets design: SOPS + age as the common encrypted-Git source (selected; source uncommitted, not deployed)
+### D5 — Selected secrets design: SOPS + age as the common encrypted-Git source
+
+(Selected; implementation committed on `nixos-agent-dev-wip`, not deployed.)
 
 Selected design for secrets, chosen over `git-crypt`:
 
@@ -155,14 +159,15 @@ supplied through the process environment (never as variables that become
 resource/state inputs). `sensitive = true` on an output redacts CLI text only — it
 does not remove the value from state.
 
-Status: **selected, and implemented in uncommitted source — not deployed.** The
+Status: **selected, and implemented in committed WIP source on
+`nixos-agent-dev-wip` — not deployed.** The
 age identity bootstrap and recovery mechanism is specified as a scripted SSH-stdin
 delivery plus an operator-held recovery identity (`docs/nixos-agent-dev-design.md`
-§5). `.sops.yaml` and the two ciphertext files exist in the working tree and pass
-`sops filestatus`; no private identity is committed. Initial secret values and the
-recovery key remain external, human-held inputs with a documented procedure and no
-committed values, and the recovery copy is not yet independently backed up. Do not
-read this as approval to deploy secrets, change credentials, or pick
+§5). `.sops.yaml` and the two ciphertext files are committed on `nixos-agent-dev-wip`
+and pass `sops filestatus`; no private identity is committed. Initial secret values
+and the recovery key remain external, human-held inputs with a documented
+procedure and no committed values, and the recovery copy is not yet independently
+backed up. Do not read this as approval to deploy secrets, change credentials, or pick
 container/Kubernetes tooling.
 
 ### D6 — Terraform backend stays local for now
@@ -188,7 +193,7 @@ those providers are secrets and follow D5.
 The selected T3 deployment path is recorded in `docs/nixos-agent-dev-design.md`
 §2: headless `t3 serve`, using T3's OpenCode driver so OpenCode owns provider
 credentials, with non-secret configuration plaintext in Git and credentials
-encrypted. The uncommitted implementation selects loopback `t3 serve` on
+encrypted. The committed WIP implementation selects loopback `t3 serve` on
 `127.0.0.1:3773` plus a managed policy (design §2); those units, ports and exposure
 are static source, not runtime-verified behaviour.
 
@@ -215,7 +220,7 @@ a later change justifies otherwise.
 
 1. A pinned, self-built NixOS qcow2 uploaded from a local path with
    `proxmox_virtual_environment_file` and imported into the VM, checksum-verified at
-   upload (`docs/nixos-agent-dev-design.md` §1). The uncommitted HCL implements
+   upload (`docs/nixos-agent-dev-design.md` §1). The committed WIP HCL implements
    this path against `build/agent-dev.qcow2`, but no valid artifact exists yet. The
    current pinned Debian download belongs to the transitional implementation and is
    not the target artifact.
