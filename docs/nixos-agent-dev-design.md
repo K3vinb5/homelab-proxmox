@@ -28,8 +28,10 @@ contains no commands to apply.
   model id `neuralwatt/mimo-v2.6-pro`.
 - **Build BLOCKED**: the local Nix store returns content that does not match its
   registered NAR hash; the previous qcow2 is quarantined and the corrected clean
-  build failed on `hwdb.bin`. Host diagnostics are read-only and in progress; no
-  hardware failure is proven (`STATUS.md`, evidence 12–13).
+  build failed on `hwdb.bin`. Read-only host diagnostics are complete (evidence
+  12–14): SMART and kernel logs show no failing-NVMe evidence, but silent
+  corruption, RAM/IMC faults and unlogged ext4 damage are not excluded, so no build
+  should be attempted yet (`STATUS.md`).
 - **Runtime UNAPPLIED**: no Proxmox or guest change, no boot, no T3/OpenCode
   service. The live VM is still Debian.
 - **Cutover**: the three-apply A/B/C sequence is in `README.md`; none of it has been
@@ -332,9 +334,13 @@ Debian fallback and no preservation of the current guest.
   persistence across restart/redeploy — all unimplemented, no runtime evidence
   exists. Xvfb + Openbox + `x11vnc` are rejected options.
 - Secrets consolidation: `secrets/secrets.json` does not exist, no one-shared-identity
-  migration has run, `secrets/private/` is not created or Git-ignored yet, and
-  `sops-nix` consuming a flat JSON file is unverified.
+  migration has run, `secrets/private/` is not created yet (its ignore rule exists as
+  of `ad8ae74`), and `sops-nix` consuming a flat JSON file is unverified.
 - Per-provider OAuth versus API-key/environment readiness.
 - Zero-touch rebuild: not yet demonstrated.
-- Host storage integrity: the local Nix store mismatch is unresolved, and no
-  hardware diagnosis is complete.
+- Host storage integrity: the local Nix store mismatch is unresolved. Read-only
+  diagnosis found no failing-NVMe evidence (healthy SMART, root ext4 zero errors,
+  no NVMe or MCE/EDAC kernel errors this boot) but cannot exclude silent
+  corruption, RAM/IMC faults or unlogged ext4 damage. Next choices are Memtest86+ or
+  a comparison build on another trusted machine. The separate `sda1`
+  `errors_count=3` `e2fsck` recommendation needs its own offline review.

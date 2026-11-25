@@ -82,10 +82,13 @@ upload or boot. The artifact blocker is unchanged.
   `sha256-oPMOSlO…` vs computed `sha256-tvZD+L…`). Evidence 12.
 - `qemu-img` did not cause it: the disposable-copy test showed `info`/`check` are
   read-only. Concurrent builds are **not** established as the root cause.
-- Read-only host storage diagnostics are **in progress** (evidence 13). No hardware
-  failure is proven. No store deletion, memtest, `fsck` or reboot has been approved
-  or performed.
-- No valid image artifact and no valid replacement plan exists today.
+- Read-only host storage diagnostics are **complete** (evidence 13–14): no available
+  SMART or kernel evidence identifies a failing NVMe. That does not rule out silent
+  corruption, RAM/IMC faults or unlogged ext4 damage. No store deletion, memtest,
+  `fsck` or reboot has been approved or performed.
+- No valid image artifact and no valid replacement plan exists today. A build must
+  not be attempted until the next diagnostic choice in the 2026-11-25 storage section
+  is reviewed and executed.
 
 ### Terraform — wired, never applied
 
@@ -129,7 +132,7 @@ a requirement the user has now made explicit.
 - **Status: unimplemented, no evidence.** Exact NixOS option/package/service wiring
   is unverified and must be confirmed against the pinned nixpkgs during
   implementation. Static/build work remains blocked by the previously documented
-  desktop Nix store integrity failure (evidence 12–13); no GUI runtime evidence
+  desktop Nix store integrity failure (evidence 12–14); no GUI runtime evidence
   exists. The current live VM was not inspected for this change.
 
 | Command | Exit | Result |
@@ -170,11 +173,82 @@ decisions supersede the earlier per-context-identity and Xvfb/Openbox design.
   nor the XFCE desktop exists in source or on the VM. The current implementation is
   still `secrets/terraform.env` + `secrets/agent-dev.yaml` with external key paths;
   `secrets/secrets.json` does not exist, no migration ran, and `secrets/private/` is
-  neither created nor Git-ignored (`git check-ignore` reports it unignored today).
+  not yet created. The ignore rule now exists (`ad8ae74`) and `git check-ignore`
+  reports `secrets/private/age-key.txt` ignored.
 - **Storage blocker unchanged and separate:** read-only host storage diagnostics are
-  being executed in a separate assignment. No result exists here, no hardware failure
-  is proven, no store deletion/memtest/`fsck`/reboot is approved, and no image
-  artifact can be built.
+  recorded in the 2026-11-25 storage section below (evidence 13–14). No hardware
+  failure is identified, no store deletion/memtest/`fsck`/reboot is approved, and no
+  image artifact can be built.
+
+| Command | Exit | Result |
+| --- | --- | --- |
+| `git diff --check` | 0 | no whitespace errors (docs only) |
+
+## 2026-11-25 — Host storage diagnostics completed (read-only, no hardware failure identified)
+
+Documentation-only record on `nixos-agent-dev-wip`; no Nix, Terraform, VM, guest or
+secret change. Every diagnostic step was read-only: nothing was repaired, deleted,
+rebooted or unmounted.
+
+### Privilege failure and kernel logs
+
+- The sudo SMART attempt failed because the supplied credential was rejected on every
+  prompt (`Sorry, try again.`, three attempts at 23:39:21/23/30). Default
+  `pam_faillock` `deny=3` then locked the account for 600 s. No further sudo retry
+  occurred and no faillock reset was performed, so `smartctl`/`nvme smart-log`/
+  `nvme error-log` were not collected (`nvme-cli` is not installed on the host
+  either).
+- Current-boot kernel logs were still collected as UID 1000 via `journalctl -k`:
+  zero NVMe I/O, reset, timeout or ext4 errors on the root device; no MCE or EDAC
+  hardware-error records; EDAC exposes no MC instances (non-ECC platform). One
+  `clocksource: Watchdog remote CPU 11 read timed out` message at boot is not
+  established as related.
+
+### Correction to the earlier scope note
+
+- `/nix` is intentionally absent because this project uses nix-portable. The physical
+  store is
+  `/home/kevin/.local/share/homelab-proxmox/nix-portable/.nix-portable/nix/store`,
+  on `/dev/nvme0n1p2` ext4 (device 10302, the same device as `/`). Host-side
+  `nix hash path`/`sha256sum` reads mismatched on that store; that must not be
+  attributed to a guest or image builder.
+
+### Unprivileged SMART data
+
+- Read-only UDisks2 `NVMe.Controller.SmartGetAttributes` via `busctl` succeeded with
+  fresh data (`SmartUpdated` current): critical warning none; `media_errors=0`;
+  `num_err_log_entries=0`; `unsafe_shutdowns=55`; `percent_used=11%`;
+  `available_spare=100%` (threshold 10%); 3100 power-on hours; 624 power cycles;
+  ~157.7 TB read / ~100.3 TB written; temperatures ~33.6/30.8 °C with zero warn/crit
+  time; self-test status success. No self-test was initiated.
+- Root ext4 `errors_count=0`.
+
+### Interpretation and next choices
+
+- No available SMART or kernel evidence identifies a failing NVMe. This does **not**
+  rule out silent corruption, RAM/IMC faults, or ext4 damage that has not been
+  logged.
+- No valid image build should be attempted yet. The next explicit choices are
+  Memtest86+ (requires separate reboot approval) or a comparison build on another
+  trusted Linux machine. An NVMe long self-test or an offline filesystem check would
+  be separate reviewed operations and has not been done.
+
+### Separate finding — sda1
+
+- The unrelated HDD `sda1` (ST2000DM008, media/downloads; not the build disk) has
+  ext4 `errors_count=3` and a kernel recommendation to run `e2fsck`. It is recorded
+  as a distinct follow-up needing unmounted/offline review, not as evidence against
+  the NVMe. No `fsck`, repair or unmount was run.
+
+### Unchanged target decisions
+
+- One shared age key plus one `secrets/secrets.json`, and XFCE on X11, remain
+  specified targets, not implemented. `secrets/private/` is now ignored in commit
+  `ad8ae74`; the directory is not created yet.
+
+Evidence:
+`/tmp/opencode/homelab-proxmox-evidence/14-privileged-storage-diagnostics.log`
+(mode 0600).
 
 | Command | Exit | Result |
 | --- | --- | --- |
@@ -366,8 +440,11 @@ later documentation changes. The NixOS target exists only as committed WIP sourc
   by the quarantined artifact)
 - `12-qcow2-integrity.log` (mode 0600; quarantined artifact forensics, disposable
   `qemu-img` test, hardened clean-build attempt blocked by `hwdb.bin` mismatch)
-- `13-storage-diagnostics.log` (mode 0600; read-only storage diagnostics, in
-  progress, no hardware failure proven)
+- `13-storage-diagnostics.log` (mode 0600; read-only storage diagnostics, first pass;
+  no hardware failure proven)
+- `14-privileged-storage-diagnostics.log` (mode 0600; rejected sudo SMART attempt,
+  faillock lockout, current-boot kernel/EDAC/MCE review, nix-portable store location
+  correction, unprivileged UDisks2 NVMe SMART data and root ext4 error count)
 
 Note: the first SSH readiness loop failed on a zsh quoting mistake in the retry
 helper (the whole option string was passed as one `-i` argument). No
@@ -390,9 +467,16 @@ arguments and connected on the first attempt of the retry
   produced. Blocks completion independently of the artifact blocker; the exact NixOS
   wiring is unverified. Xvfb + Openbox + `x11vnc` are rejected options.
 - **Host storage integrity blocks the build**: quarantined qcow2, unrelated NAR
-  mismatches and an `hwdb.bin` failure in the clean build. Diagnosis is read-only and
-  incomplete; no hardware failure is proven, and no store deletion, memtest, `fsck`
-  or reboot is approved.
+  mismatches and an `hwdb.bin` failure in the clean build. Read-only diagnosis is
+  complete (evidence 13–14) and found no failing-NVMe evidence: SMART is healthy and
+  root ext4 has zero errors, but silent corruption, RAM/IMC faults and unlogged ext4
+  damage are not excluded. No store deletion, memtest, `fsck` or reboot is approved.
+  Next: choose Memtest86+ (reboot approval) or a comparison build on another trusted
+  machine; a long NVMe self-test or offline fsck would be separate reviewed work.
+- **`sda1` needs its own review**: the ST2000DM008 media/downloads HDD has ext4
+  `errors_count=3` and a kernel `e2fsck` recommendation. It is not the build disk;
+  review it unmounted/offline as a distinct follow-up. No `fsck`, repair or unmount
+  has run.
 - **T3 Code / OpenCode exist as source, not runtime**: the committed WIP headless
   `t3 serve` (loopback 3773, managed policy, OpenCode driver) and pinned OpenCode
   2.3.0 config pass static checks, including the T3 `policy check`. No service has
@@ -404,8 +488,8 @@ arguments and connected on the first attempt of the retry
   no identity has been installed on a guest, and initial values are external. The
   target is **one shared age identity** plus one flat `secrets/secrets.json` with
   private material in Git-ignored `secrets/private/`; that file does not exist, the
-  migration needs a trusted SOPS binary and a reviewed change, and no ignore rule
-  covers `secrets/private/age-key.txt` today. Terraform sensitive
+  migration needs a trusted SOPS binary and a reviewed change. The ignore rule for
+  `secrets/private/` now exists (`ad8ae74`), but the directory is not created yet. Terraform sensitive
   variables/arguments are still plaintext in local state, so provider credentials
   stay in the process environment.
 - **Manual/external rebuild gaps, not solved**: local desktop toolchain installation

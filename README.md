@@ -164,7 +164,7 @@ sha256sum terraform/terraform.tfstate /tmp/opencode/homelab-proxmox-evidence/ter
 
 ## NixOS source checks (static — artifact build blocked)
 
-Recorded in evidence 09–13 and the implementation review. These are
+Recorded in evidence 09–14 and the implementation review. These are
 **source/static acceptance only**: no image, boot, guest or service has been
 verified.
 
@@ -210,9 +210,16 @@ yet rebuildable.
    `hwdb.bin` hash mismatch (`STATUS.md`, evidence 12). The original qcow2 and stale
    build links were quarantined/removed; do not upload, patch or boot them.
 6. **BLOCKED — host storage health before any rebuild** — read-only diagnostics are
-   in progress (evidence 13). No hardware failure is proven, and no store deletion,
-   memtest, `fsck` or reboot has been approved or performed. A verified artifact and
-   a clean rebuild are prerequisites for step 8.
+   complete (evidence 13–14). No failing-NVMe evidence was found: SMART is healthy
+   (no critical warning, `media_errors=0`, error-log entries 0, spare 100%, 11% used,
+   self-test success) and root ext4 `errors_count=0`; kernel logs show no NVMe I/O,
+   reset, timeout or MCE/EDAC errors this boot. This does not exclude silent
+   corruption, RAM/IMC faults or unlogged ext4 damage. No store deletion, memtest,
+   `fsck` or reboot has been approved or performed. No valid image build should be
+   attempted yet: the next explicit choices are Memtest86+ (separate reboot approval)
+   or a comparison build on another trusted Linux machine, with any NVMe long
+   self-test/offline fsck as separate reviewed operations. A verified artifact and a
+   clean rebuild are prerequisites for step 8.
 7. **PARTIAL — secrets are still the two-file implementation** — `.sops.yaml` plus
    `secrets/terraform.env` and `secrets/agent-dev.yaml` are committed and pass
    `sops filestatus`. The **target** is one shared age identity and one encrypted
@@ -220,8 +227,9 @@ yet rebuildable.
    initially Proxmox and Neuralwatt), with all local private/plaintext material
    consolidated under `secrets/private/`. That consolidation is specified but **not
    implemented**: it needs a trusted SOPS binary and a reviewed migration, the
-   ciphertext file does not exist, and `secrets/private/` is not yet created or
-   ignored. Initial secret values remain human-held inputs; the private material has
+   ciphertext file does not exist, and `secrets/private/` is not yet created (its
+   ignore rule does exist as of `ad8ae74`). Initial secret values remain human-held
+   inputs; the private material has
    not yet been independently backed up. Non-secret provider settings stay in
    plaintext Git; Terraform sensitive values would still be plaintext in local state,
    so provider credentials stay in the process environment.
@@ -339,11 +347,18 @@ held `ipv4_addresses = [["127.0.0.1"], ["192.168.1.211"]]` plus
   still blocked by the desktop store-integrity issue, and no GUI runtime evidence
   exists. The system must not be called complete without it.
 - **Host storage integrity is an open blocker.** NAR/content mismatches occur on
-  unrelated store paths and the corrected clean build failed on `hwdb.bin`. Only
-  read-only diagnostics have run; no hardware failure is proven and no store
-  deletion, memtest, `fsck` or reboot has been approved or performed. Do not treat
-  concurrent builds or `qemu-img` as the cause — the disposable-copy test excluded
-  the latter.
+  unrelated store paths and the corrected clean build failed on `hwdb.bin`. Read-only
+  diagnostics are complete (evidence 13–14) and found no failing-NVMe evidence: SMART
+  is healthy, root ext4 has zero errors, and this boot has no NVMe I/O, reset, timeout
+  or MCE/EDAC errors. That does not exclude silent corruption, RAM/IMC faults or
+  unlogged ext4 damage, so no image build should be attempted yet. No hardware
+  failure has been identified, and no store deletion, memtest, `fsck` or reboot has
+  been approved or performed. Do not treat concurrent builds or `qemu-img` as the
+  cause — the disposable-copy test excluded the latter.
+- **`sda1` is a separate storage follow-up.** The ST2000DM008 media/downloads HDD has
+  ext4 `errors_count=3` and a kernel `e2fsck` recommendation; it is not the build
+  disk. Review it unmounted/offline as its own task; no `fsck`, repair or unmount has
+  run.
 - **Local state, no locking.** State is `terraform/terraform.tfstate`, mode 0600,
   Git-ignored. Do not run two applies at once; remote backend and locking are a
   deferred follow-up.
@@ -356,8 +371,9 @@ held `ipv4_addresses = [["127.0.0.1"], ["192.168.1.211"]]` plus
   private/plaintext material — especially `secrets/private/age-key.txt` — consolidated
   inside the repository and Git-ignored. That is **not implemented**: no
   `secrets/secrets.json` exists, no migration has run, and `secrets/private/` is not
-  yet created or covered by an ignore rule, so the required
-  `git check-ignore` proof is still missing. One shared key means anyone holding the
+  yet created. The ignore rule now exists (`ad8ae74`) and
+  `git check-ignore` confirms `secrets/private/age-key.txt` is ignored. One shared key
+  means anyone holding the
   VM key plus the ciphertext can decrypt every secret, including Proxmox
   credentials; the user accepts that cost for simplicity. No identity has been
   deployed to a guest, and the private material is not independently backed up yet.
