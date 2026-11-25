@@ -10,7 +10,9 @@ unapplied**: the flake pins, guest modules, SOPS ciphertext, build/bootstrap
 scripts and Terraform wiring are committed and pushed there and pass source
 review, but a local Nix store integrity failure blocks the image artifact, so no
 valid target-side artifact has been produced, applied or booted. `main` remains at
-`d7ae471`, which predates this implementation.
+`d7ae471`, which predates this implementation. A graphical sandbox for the agent
+(Xvfb + Openbox virtual X11 session, screenshot/input automation) is a **mandatory
+target requirement and is unimplemented**; no GUI runtime evidence exists.
 See `SPEC.md` for the target, `STATUS.md` for what is applied and blocked, and
 `docs/nixos-agent-dev-design.md` for the design. This repository cannot yet rebuild
 the intended guest from scratch, and the live VM is still Debian.
@@ -50,6 +52,15 @@ provider-ready non-secret configuration in Git. The WIP modules committed on
 `nixos-agent-dev-wip` configure OpenCode 2.3.0 and `t3 serve` on loopback
 `127.0.0.1:3773` with a managed policy; they are source only, not running
 anywhere. Distribution choice for any VM other than `agent-dev` is deferred.
+
+Mandatory graphical sandbox (**unimplemented**, design §2a): a persistent virtual
+X11 session from **Xvfb** with **Openbox** as the window manager, `xdotool`-style
+input automation, `maim`-style screenshot capture, and only necessary session
+support (e.g. `dbus`/`Xauthority`). Optional `x11vnc` is loopback-only behind an
+SSH tunnel. This replaces the earlier XFCE + RDP suggestion; no full desktop
+environment is selected. Browsers/framework runtimes are added as needed through
+Nix. The agent must be able to launch GUI apps, click/type, and capture screenshots
+over SSH.
 
 ## Pinned versions
 
@@ -221,6 +232,17 @@ yet rebuildable.
 11. **Keep both deletion guards** (`protection = true`,
     `lifecycle { prevent_destroy = true }`) in every commit except the two reviewed
     cutover commits, and re-assert them in step C.
+12. **BLOCKED — prove the graphical sandbox** — the mandatory GUI gate has no
+    evidence yet. As `agent`, confirm the Xvfb/Openbox session is active, launch a
+    simple GUI application, synthesize a harmless input and observe its effect,
+    capture a non-blank screenshot artifact, confirm `x11vnc` (if enabled) listens on
+    `127.0.0.1` only, and confirm a session/service restart plus an idempotent Nix
+    redeploy retain the declared GUI configuration. Exact option/package wiring must
+    be verified against the pinned nixpkgs during implementation.
+
+The final system cannot be called complete, and this project cannot be called
+rebuildable, until steps 5–12 pass — including GUI runtime evidence. Static checks
+alone are never sufficient for the graphical requirement.
 
 ### Cutover sequence A/B/C (reviewed checkpoints, none executed)
 
@@ -296,6 +318,13 @@ held `ipv4_addresses = [["127.0.0.1"], ["192.168.1.211"]]` plus
   but a local Nix store
   integrity failure blocks the image, so steps 5–7 of the fresh-start procedure
   remain blocked and nothing target-side has booted.
+- **GUI sandbox is mandatory and unimplemented.** `agent-dev` must let the agent
+  build and drive GUI applications over SSH (launch apps, synthesize input, capture
+  screenshots). The selected lightest stack — Xvfb + Openbox with `xdotool`-style
+  input and `maim`-style screenshots, optional loopback-only `x11vnc` — is design
+  only (`docs/nixos-agent-dev-design.md` §2a, `SPEC.md` D9). Nothing is implemented,
+  static/build work is still blocked by the desktop store-integrity issue, and no
+  GUI runtime evidence exists. The system must not be called complete without it.
 - **Host storage integrity is an open blocker.** NAR/content mismatches occur on
   unrelated store paths and the corrected clean build failed on `hwdb.bin`. Only
   read-only diagnostics have run; no hardware failure is proven and no store

@@ -5,7 +5,8 @@ VM is applied today — see "Target versus current implementation". The NixOS
 implementation is **committed work in progress on branch `nixos-agent-dev-wip`,
 unapplied**: source review and static checks pass, but no image artifact can be
 built because of a local Nix store integrity failure, so nothing target-side has run
-on the VM.
+on the VM. A **graphical sandbox is a mandatory target requirement and is
+unimplemented** (D9); no GUI runtime evidence exists.
 Executed evidence, verified facts and open gaps are in `STATUS.md`; the ordered
 rebuild procedure is in `README.md`.
 
@@ -25,7 +26,7 @@ of an applied state.
 | Proxmox resources | Terraform configuration in `terraform/`, local state | Applied 2026-11-25: pinned Debian image + VMID 100 `agent-dev`. Committed WIP NixOS HCL (`nixos-agent-dev-wip`) exists but is not applied |
 | Guest operating system | NixOS, declared in Git | Debian 13.8 trixie from a pinned genericcloud qcow2; a NixOS flake is committed on `nixos-agent-dev-wip`, image build blocked |
 | Guest packages, files, users, services | NixOS configuration in Git; secrets via SOPS + `sops-nix` | `cloud-init` bootstrap plus one manual `apt-get install qemu-guest-agent` over SSH; NixOS modules and SOPS ciphertext are committed on `nixos-agent-dev-wip`, never built or booted |
-| `agent-dev` role | Disposable test target for the NixOS design | Live, deletion-protected controller VM |
+| `agent-dev` role | Disposable graphical sandbox: build apps and drive/test their GUIs over SSH through screenshots and input automation (D9) | Live, deletion-protected controller VM; no GUI sandbox exists |
 | Any other VM | Distribution choice deferred — not specified | None |
 | Terraform backend | Local backend for now; remote backend/locking deferred (D6) | Local `terraform/terraform.tfstate` |
 
@@ -197,6 +198,28 @@ encrypted. The committed WIP implementation selects loopback `t3 serve` on
 `127.0.0.1:3773` plus a managed policy (design §2); those units, ports and exposure
 are static source, not runtime-verified behaviour.
 
+### D9 — Graphical agent sandbox is a hard requirement (Xvfb + Openbox, no full DE)
+
+`agent-dev` must be a graphical sandbox: the agent has to build applications and
+drive/test their GUIs itself, over SSH, by launching apps, synthesizing input and
+capturing screenshots. This is a mandatory acceptance requirement of the target,
+not an optional later extra; the system cannot be called complete without runtime
+GUI evidence.
+
+Selected direction, chosen as the lightest suitable stack (design §2a): a
+persistent virtual X11 session from **Xvfb**, with **Openbox** as the window
+manager, standard X11 input automation (`xdotool` or supported equivalent),
+screenshot capture (`maim` or supported equivalent), and only the session support
+it needs (e.g. `dbus`, `Xauthority`). Browsers and framework runtimes are
+added as needed through Nix, never by ad-hoc in-guest installs. An optional
+**`x11vnc`** lets a human watch/control through an SSH tunnel and must bind to
+`127.0.0.1` only; a LAN-exposed VNC service is rejected.
+
+This replaces the earlier XFCE + RDP suggestion; no full desktop environment and no
+RDP are selected. Exact NixOS option/package/service wiring must be verified
+against the pinned nixpkgs revision during implementation. **Nothing is implemented
+today and no GUI runtime evidence exists.**
+
 ## Base guest configuration (target)
 
 "Base guest configuration" means exactly this, with no implied extras:
@@ -210,7 +233,8 @@ are static source, not runtime-verified behaviour.
 4. OpenSSH server enabled.
 5. QEMU guest agent enabled, so Proxmox reports the guest address.
 6. Default packages/tools and services declared in the NixOS configuration,
-   including the D8 required tools.
+   including the D8 required tools and the D9 graphical session with its
+   screenshot/input tooling.
 7. Deletion protection from both Proxmox and Terraform (D4).
 
 Guest resource sizing stays at 8 vCPU, 12 GiB RAM, 200 GiB thin system disk unless
@@ -245,7 +269,8 @@ a later change justifies otherwise.
 - The user reviews the plan and confirms `192.168.1.211` or selects a replacement.
 
 Static/source acceptance is necessary but not sufficient: the source checks in
-`README.md` pass, while the artifact gate is currently failing.
+`README.md` pass, while the artifact gate is currently failing. GUI acceptance is
+runtime-only and cannot be satisfied statically.
 
 ### Before the initial cutover
 
@@ -270,6 +295,11 @@ Static/source acceptance is necessary but not sufficient: the source checks in
 - T3 Code server and OpenCode V2 are installed by default with their non-secret
   provider configuration present; no plaintext secret exists in the Nix store,
   state, `cloud-init`, or logs.
+- **GUI runtime evidence (mandatory, none exists today)**: the virtual X11 session
+  is active as `agent`; a simple GUI application launches; a harmless synthesized
+  input produces an observable effect; a captured screenshot artifact is non-blank;
+  optional `x11vnc`, if enabled, listens on loopback only; and a session/service
+  restart plus an idempotent Nix redeploy retain the declared GUI configuration.
 - The one-time desktop `Add Environment -> SSH` pairing to `agent@192.168.1.211` is
   done; later rebuild pairing is automatic over SSH.
 - A destroy plan is still rejected by the lifecycle policy.

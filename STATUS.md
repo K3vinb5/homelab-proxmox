@@ -3,11 +3,14 @@
 Last executed: 2026-11-25. Machine: desktop → Proxmox VE 9.2.41 `pve` at
 `https://192.168.1.210:8006/`.
 
-Current guest is a **transitional Debian 13** VM. The NixOS target (configured from
-Git, T3 Code server + OpenCode V2 by default, SOPS-based secrets) now exists as
-**committed WIP source on `nixos-agent-dev-wip`, unapplied**: source review and
-static checks pass, but a local Nix store integrity failure blocks the image
-artifact, so no valid target-side artifact has been produced, applied or booted.
+Current target: a **NixOS graphical agent sandbox** on `agent-dev`, configured from
+Git, with T3 Code server + OpenCode V2 by default, SOPS-based secrets, and a
+**mandatory** virtual X11 desktop the agent can drive over SSH (Xvfb + Openbox with
+screenshot/input automation). That target exists as **committed WIP source on
+`nixos-agent-dev-wip`, unapplied**: source review and static checks pass, but a
+local Nix store integrity failure blocks the image artifact, so no valid target-side
+artifact has been produced, applied or booted. **The GUI requirement is mandatory
+and unimplemented; no GUI runtime evidence exists.**
 This file records what was actually executed and verified, and separates that from
 source-only acceptance. Terraform files live in `terraform/` and every command runs
 from the repository root as `terraform -chdir=terraform ...`.
@@ -95,6 +98,36 @@ All Terraform plans from evidence 11 are **provisional/invalid** because the
 artifact they pinned was quarantined. The required three-apply cutover (A/B/C) is
 documented in `README.md`; none of it has been executed. There was no direct API
 write and no state surgery.
+
+## 2026-11-25 — Graphical sandbox requirement recorded (documentation only)
+
+No code, Nix store/artifact, Terraform, VM or Proxmox change. Only `SPEC.md`,
+`STATUS.md`, `README.md` and `docs/nixos-agent-dev-design.md` were updated, to record
+a requirement the user has now made explicit.
+
+- **Mandatory:** `agent-dev` is a graphical sandbox. The agent must build
+  applications and drive/test their GUIs over SSH — launch apps, synthesize input,
+  observe effects, and capture screenshots. This is a hard acceptance requirement,
+  not an optional later extra.
+- **Selected lightest direction** (design §2a, `SPEC.md` D9): persistent virtual
+  X11 session with Xvfb; Openbox as window manager; `xdotool`-style X11 input
+  automation; `maim`-style screenshot capture; only necessary session support
+  (e.g. `dbus`/`Xauthority`); optional `x11vnc` bound to `127.0.0.1` only behind an
+  SSH tunnel. Browsers/framework runtimes are added as needed through Nix. This
+  replaces the earlier XFCE + RDP suggestion; no full DE is selected.
+- **Acceptance now requires runtime GUI evidence:** session active as `agent`; a
+  simple GUI app launches; a harmless synthesized input has an observable effect; a
+  non-blank screenshot artifact is captured; optional VNC is loopback-only; session/
+  service restart and idempotent Nix redeploy retain the configuration.
+- **Status: unimplemented, no evidence.** Exact NixOS option/package/service wiring
+  is unverified and must be confirmed against the pinned nixpkgs during
+  implementation. Static/build work remains blocked by the previously documented
+  desktop Nix store integrity failure (evidence 12–13); no GUI runtime evidence
+  exists. The current live VM was not inspected for this change.
+
+| Command | Exit | Result |
+| --- | --- | --- |
+| `git diff --check` | 0 | no whitespace errors (docs only) |
 
 ## Applied changes — guest bootstrap (executed before the relocation)
 
@@ -194,6 +227,10 @@ now exists as committed WIP on `nixos-agent-dev-wip` where noted:
   `t3 serve`, with T3's OpenCode driver so OpenCode owns provider credentials — is in
   `docs/nixos-agent-dev-design.md` §2. The committed WIP source specifies loopback
   `t3 serve` on 3773 and a managed policy; runtime remains unverified.
+- A graphical agent sandbox is **mandatory** (`SPEC.md` D9, design §2a): Xvfb virtual
+  X11 screen + Openbox window manager, `xdotool`-style input, `maim`-style
+  screenshots, optional loopback-only `x11vnc`; no full DE, RDP rejected. Design
+  only — unimplemented, no runtime evidence.
 - SOPS + age is the **selected** common encrypted-Git secrets source (not
   `git-crypt`), scoped beyond the guest to Terraform provider credentials and future
   container/Kubernetes VMs. Per-platform delivery and the scripted age-key bootstrap
@@ -203,11 +240,11 @@ now exists as committed WIP on `nixos-agent-dev-wip` where noted:
   No hardening pass: `required_version`, `ignore_changes`, provider
   privileges/TLS, CI, and scanners are unchanged.
 
-## Live VM (verified via API and inside the guest)
+## Live VM (historical record, last verified 2026-11-25)
 
-Transitional Debian guest, unchanged by the 2026-11-25 implementation work. The
-NixOS target exists only as committed WIP source on `nixos-agent-dev-wip` and has
-never booted here.
+Transitional Debian guest as last observed; not the target and not re-inspected for
+later documentation changes. The NixOS target exists only as committed WIP source on
+`nixos-agent-dev-wip` and has never booted here.
 
 - VMID 100, `agent-dev`, `status=running`, `qmpstatus=running`, `onboot=1`, `protection=1`.
 - 8 vCPU (`cores=8`, `sockets=1`, CPU type `x86-64-v2-AES`), `memory=12288` MiB.
@@ -290,6 +327,11 @@ arguments and connected on the first attempt of the retry
   local Nix store
   integrity failure blocks the image. The project is not yet rebuildable to the
   intended state (`README.md` "Fresh-start procedure", steps 5–7).
+- **GUI sandbox is mandatory and unimplemented**: no Xvfb/Openbox session,
+  `xdotool`/`maim` tooling or `x11vnc` exists in the configuration, and no runtime
+  evidence (launch, input effect, non-blank screenshot, restart/redeploy retention)
+  has been produced. Blocks completion independently of the artifact blocker; the
+  exact NixOS wiring is unverified.
 - **Host storage integrity blocks the build**: quarantined qcow2, unrelated NAR
   mismatches and an `hwdb.bin` failure in the clean build. Diagnosis is read-only and
   incomplete; no hardware failure is proven, and no store deletion, memtest, `fsck`
