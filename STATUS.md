@@ -46,7 +46,9 @@ No destroy, no replacement, no hardware change, no host change.
 - `terraform plan -destroy` is a non-executing guard test and must fail with
   `prevent_destroy` (see evidence 06).
 - State: `terraform.tfstate` + `.backup`, mode 0600, both Git-ignored. No state
-  in Git; repo has no commits and no remote.
+  or secrets are in Git.
+- Git: `origin` is the private `K3vinb5/homelab-proxmox` repository on Gitea;
+  `main` tracks `origin/main`.
 
 ## Evidence
 
@@ -60,6 +62,8 @@ No destroy, no replacement, no hardware change, no host change.
 - `04-phase2-plan.txt`, `04-phase2-apply.out`, `04-phase2-refresh.log`
 - `05-api-verification.log`, `05-final-checks.log`
 - `06-destroy-guard.log` (`plan -destroy` exit 1, `lifecycle.prevent_destroy`)
+- `07-agent-config-inventory.log` (read-only guest OS, package, network, timer,
+  and service inventory; SSH exit 0, no guest changes)
 
 Note: the first SSH readiness loop failed on a zsh quoting mistake in the retry
 helper (the whole option string was passed as one `-i` argument). No
