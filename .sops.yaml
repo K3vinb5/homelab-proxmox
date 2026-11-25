@@ -1,0 +1,17 @@
+# SOPS configuration: recipients are public keys only. Private age identities stay outside
+# Git (~/.config/sops/age/keys.txt for the operator, ~/.config/homelab-proxmox/age/agent-dev.txt
+# for the guest).
+keys:
+  - &operator age1t3acys58zg9xc7qmdwdf2fg35fyhdkssjaxufahauqyvcu809s9s5wzuy8
+  - &agent_dev age13azpt7zf5pjk3kcsjkndyypxewuavvvdqkya50fs2vzsxqtdk44shu4ysr
+
+creation_rules:
+  # Terraform CLI / Proxmox provider credentials. Operator-only: they never reach a guest.
+  - path_regex: ^secrets/terraform\.env$
+    age: *operator
+
+  # Guest secrets consumed by sops-nix on agent-dev.
+  - path_regex: ^secrets/agent-dev\.yaml$
+    age:
+      - *operator
+      - *agent_dev

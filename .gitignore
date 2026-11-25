@@ -2,7 +2,7 @@
 .terraform/
 .terraform.tfstate.lock.info
 
-# State and its backups contain the full VM/cloud-init model. Never commit.
+# State and its backups contain the full VM model. Never commit.
 *.tfstate
 *.tfstate.*
 *.tfstate.backup
@@ -23,9 +23,27 @@ override.tf
 override.tf.json
 *_override.tf
 *_override.tf.json
-secrets/
+
+# Broad env-file ignore. The two SOPS ciphertext files are the only allowed exceptions.
 *.env
 !*.env.example
+!secrets/terraform.env
+!secrets/agent-dev.yaml
+
+# Nix build outputs, GC roots and the convenience image symlink
+build/
+result
+result-*
+
+# Plaintext copies, decrypted files and private keys never enter Git
+*.pem
+# SOPS age identities: the default ~/.config/sops/age/keys.txt name must never be staged
+keys.txt
+key.txt
+*.agekey
+*.dec.*
+*.decrypted
+*.plaintext
 
 # Crash logs
 crash.log

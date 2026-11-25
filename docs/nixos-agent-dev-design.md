@@ -1,26 +1,45 @@
 # NixOS `agent-dev` provisioning and secrets design
 
-Status: **research concluded, written design record — nothing proposed here is
-implemented.** The live guest is still the transitional Debian VM applied on
-2026-11-25. This document exists so the next change implements a reviewed design
-instead of re-deriving one. `SPEC.md` holds the intended target, `STATUS.md` the
-executed state, `README.md` the ordered procedure.
+Status: **design record, now backed by uncommitted source; nothing is applied.**
+The live guest is still the transitional Debian VM applied on 2026-11-25. The
+flake, guest modules, SOPS ciphertext, scripts and Terraform wiring exist in the
+working tree and pass source review, but a local Nix store integrity failure blocks
+the image artifact, so no valid target-side artifact exists and nothing has booted.
+`SPEC.md` holds the intended target, `STATUS.md` the executed state, `README.md` the
+ordered procedure. This document still exists so the next change implements a
+reviewed design instead of re-deriving one.
 
 Scope of this document: how `agent-dev` (VMID 100) gets a NixOS image, who owns
 which layer, which tools ship by default, and how secrets reach each consumer. It
 is not an implementation guide and contains no commands to apply.
 
+## Implementation status (uncommitted, unapplied)
+
+- **Source PASS**: an independent reviewer passed the NixOS, secrets and tools
+  scope after corrections. `nix fmt --check`, `nix flake check`, `bash -n`,
+  `shellcheck`, SOPS `filestatus` and `git diff --check` pass; the T3 managed-policy
+  check passed; the pinned OpenCode 2.3.0 accepts the generated config and reports
+  model id `neuralwatt/mimo-v2.6-pro`.
+- **Build BLOCKED**: the local Nix store returns content that does not match its
+  registered NAR hash; the previous qcow2 is quarantined and the corrected clean
+  build failed on `hwdb.bin`. Host diagnostics are read-only and in progress; no
+  hardware failure is proven (`STATUS.md`, evidence 12–13).
+- **Runtime UNAPPLIED**: no Proxmox or guest change, no boot, no T3/OpenCode
+  service. The live VM is still Debian.
+- **Cutover**: the three-apply A/B/C sequence is in `README.md`; none of it has been
+  executed. A normal apply is forbidden for the initial cutover.
+
 ## Implementation status at a glance
 
 | Area | Currently applied / verified | This design |
 | --- | --- | --- |
-| Guest OS | Debian 13.8 from a pinned genericcloud qcow2 | NixOS from a self-built, pinned qcow2 — **proposed** |
-| Image source | `proxmox_download_file` from cloud.debian.org | Local artifact upload via `proxmox_virtual_environment_file` — **proposed** |
-| Guest configuration | cloud-init seed + one manual `apt-get install qemu-guest-agent` | NixOS flake in Git owns users, SSH, network, packages, services — **proposed** |
-| Terraform VM resource | `proxmox_virtual_environment_vm`, ovmf/q35, guards on | Same resource; Debian download and `initialization {}` removed — **proposed** |
-| Secrets source | `~/.config/proxmox/terraform.env` (0600) only | SOPS + age encrypted in Git for every consumer — **proposed** |
-| Default tools | None of them | OpenCode V2 + T3 Code server — **proposed, package availability unverified** |
-| Deletion guards | `protection = true`, `prevent_destroy = true` | Unchanged until an approved replacement plan |
+| Guest OS | Debian 13.8 from a pinned genericcloud qcow2 | NixOS from a self-built, pinned qcow2 — **source uncommitted, image blocked** |
+| Image source | `proxmox_download_file` from cloud.debian.org | Local artifact upload via `proxmox_virtual_environment_file` — **HCL exists uncommitted, no artifact** |
+| Guest configuration | cloud-init seed + one manual `apt-get install qemu-guest-agent` | NixOS flake in Git owns users, SSH, network, packages, services — **modules exist uncommitted, never built** |
+| Terraform VM resource | `proxmox_virtual_environment_vm`, ovmf/q35, guards on | Same resource; Debian download and `initialization {}` removed — **HCL exists uncommitted, never applied** |
+| Secrets source | `~/.config/proxmox/terraform.env` (0600) only | SOPS + age encrypted in Git for every consumer — **ciphertext exists, no deployed identity** |
+| Default tools | None of them | OpenCode V2 (2.3.0) + T3 Code server (0.1.8) — **configured in source, never started** |
+| Deletion guards | `protection = true`, `prevent_destroy = true` | Unchanged until the reviewed A/B/C cutover |
 
 ## 1. Provisioning: prebuilt NixOS image, imported by Terraform
 
@@ -31,8 +50,9 @@ import it.
   (`qemu-efi` variant) through the NixOS image modules
   ([`nixos/modules/image/images.nix`](https://github.com/NixOS/nixpkgs/blob/master/nixos/modules/image/images.nix),
   [`nixos-rebuild build-image`](https://nixos.org/manual/nixos/stable/#sec-image-nixos-rebuild-build-image)).
-  The exact attribute/variant name must be confirmed against the pinned revision
-  at implementation; it is not asserted here.
+  The uncommitted implementation uses
+  `nixosConfigurations.agent-dev-image.config.system.build.images.qemu-efi`; the
+  build itself is blocked by host store integrity, not by source selection.
 - The built artifact is checksummed and uploaded from a local path with
   `proxmox_virtual_environment_file` (checksum fields, `import` content on `local`)
   ([provider file docs](https://github.com/bpg/terraform-provider-proxmox/blob/v0.123.1/docs/resources/virtual_environment_file.md)),
@@ -60,26 +80,29 @@ exists — more moving parts, and Terraform would have to orchestrate a remote
 interactive install. Importing a prebuilt image keeps the create path a single
 disk import.
 
-**Unverified, must be proven by plan/runtime before cutover:** first boot of this
-image on this exact Proxmox VE 9.2.41 / OVMF stack; guest-agent address report
-timing; provider behaviour when `import_from` changes on an existing disk (a
-replacement is expected and intended — it must show up as such in the plan, not
-as silent drift).
+**Verified in plan, not runtime:** bpg 0.123.1 plans an `import_from` change as an
+in-place disk swap rather than a replacement; `replace_triggered_by` does not fire
+for a first-time create of the image resource, so the initial cutover needs an
+explicit `-replace`. Later image changes do trigger whole-VM replacement once the
+image resource is in state. **Still unverified:** first boot on this exact Proxmox
+VE 9.2.41 / OVMF stack, and guest-agent address-report timing.
 
-Image pinning rule: exact nixpkgs revision plus the artifact's sha256 get recorded
-in `README.md` "Pinned versions" at implementation. No `latest`, no unpinned URL.
+Image pinning rule: the exact nixpkgs revision is pinned in `flake.lock` and
+recorded in `README.md` "Pinned versions", but the artifact sha256 cannot be recorded
+until a build passes the integrity gates. No `latest`, no unpinned URL, and no
+quarantined artifact may be promoted.
 
 ## 2. Guest tooling defaults: OpenCode V2 and T3 Code
 
 - Both are hard defaults of the guest configuration, not optional extras, per
   `SPEC.md` D8.
-- **Before pinning nixpkgs, verify** that the chosen revision actually packages
-  OpenCode V2 and T3 Code (attribute names, versions). That is not verified today
-  and must not be assumed.
+- Package presence is now verified in the pinned revision: OpenCode 2.3.0 and T3
+  Code 0.1.8 exist as packages. That is static package evidence, not service
+  verification.
 - T3 runs headless via `t3 serve`, its supported server entrypoint
-  ([T3 user docs](https://github.com/pingdotgg/t3code/tree/main/docs/user)). Unit
-  name, port, flags and environment come from those docs at implementation — no
-  invented fields.
+  ([T3 user docs](https://github.com/pingdotgg/t3code/tree/main/docs/user)). The
+  uncommitted unit, flags and environment are taken from the pinned package's CLI;
+  they have not been run.
 - T3 uses its **OpenCode driver**, so OpenCode owns LLM provider credentials and T3
   needs no duplicate Claude/Codex logins. OpenCode's own configuration is therefore
   the single auth point ([config](https://opencode.ai/docs/config),
@@ -87,10 +110,11 @@ in `README.md` "Pinned versions" at implementation. No `latest`, no unpinned URL
 - Split: non-secret provider/model/policy/feature-flag configuration is plaintext
   in Git; credentials are SOPS-encrypted values (section 3). T3 policy is
   readable configuration and must never contain a secret.
-- **Deliberately unspecified here:** exact service exposure (loopback vs LAN), T3
-  and OpenCode client authentication, and migration of the current desktop
-  settings. These get specified during implementation from supported docs plus the
-  sanitized current configuration — not guessed in a design record.
+- **Specified in uncommitted source, not runtime-verified:** loopback-only
+  `t3 serve` on `127.0.0.1:3773`, a managed policy at `/etc/t3code/policy.json`,
+  OpenCode's `/etc/opencode/opencode.json`, and a one-time desktop
+  `Add Environment -> SSH` pairing. Client authentication beyond loopback/SSH and
+  migration of the current desktop settings remain open.
 
 ## 3. Secrets source: SOPS + age
 
@@ -105,6 +129,11 @@ consumers ([SOPS age identities](https://getsops.io/docs/usage/identities/age/))
 - Invariant: no plaintext secret in the Nix store, in cloud-init (the target has
   none), in Terraform state or plans, or in logs.
 
+Working-tree status: `.sops.yaml` and both ciphertext files (`secrets/terraform.env`,
+`secrets/agent-dev.yaml`) exist and pass `sops filestatus`; no private identity is
+committed. Nothing has been deployed to a guest, and the operator recovery copy is
+external and not yet independently backed up.
+
 **Rejected:** `git-crypt`. It decrypts whole files transparently in the working
 tree, offers no per-recipient model for several consumers, and has no
 activation-time delivery — it pushes plaintext toward the Nix store and the
@@ -114,8 +143,8 @@ working tree instead of a runtime-only path.
 
 | Consumer | Selected mechanism | Today |
 | --- | --- | --- |
-| Terraform CLI / Proxmox provider | `sops exec-env` injects decrypted values into the process environment ([SOPS advanced usage](https://getsops.io/docs/usage/advanced/)); provider auth stays environment-only, so the token never becomes HCL or state input | transitional: `~/.config/proxmox/terraform.env` (0600) |
-| NixOS guest | `sops-nix` decrypts at activation into root-controlled `/run/secrets`, outside the Nix store ([sops-nix](https://github.com/Mic92/sops-nix)) | none |
+| Terraform CLI / Proxmox provider | `sops exec-env` injects decrypted values into the process environment ([SOPS advanced usage](https://getsops.io/docs/usage/advanced/)); provider auth stays environment-only, so the token never becomes HCL or state input | ciphertext `secrets/terraform.env` exists uncommitted; the shell still sources `~/.config/proxmox/terraform.env` (0600) |
+| NixOS guest | `sops-nix` decrypts at activation into root-controlled `/run/secrets`, outside the Nix store ([sops-nix](https://github.com/Mic92/sops-nix)) | ciphertext exists; no identity deployed, `sops-nix` never activated |
 | Standalone container VMs (future) | Root-only runtime secret files written from decrypted values, or Compose `secrets:` / Podman secrets ([Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/)) | no container VM exists |
 | Kubernetes (only if later selected) | Supported GitOps SOPS decryption, e.g. Flux `decryption` with SOPS/age ([Flux SOPS](https://fluxcd.io/flux/guides/mozilla-sops/)) | not adopted, not planned now |
 
@@ -138,6 +167,14 @@ makes a zero-touch rebuild claim honest.
 
 Forbidden destinations for the key or any secret value: Terraform resources or
 state, cloud-init, the Nix store, process arguments, logs, plaintext Git.
+
+`tools/bootstrap-agent-dev.sh` implements steps 2–3: it waits for SSH, streams the
+identity into `/var/lib/sops-nix/key.txt` (root 0600), then runs
+`nixos-rebuild switch --flake .#agent-dev --target-host agent@192.168.1.211
+--elevate sudo`. It has **never been executed against a guest**. Host keys are TOFU
+(`accept-new`), so a rebuilt VM needs `--replace-host-key`. T3 also needs one manual
+desktop `Add Environment -> SSH` pairing; later rebuilds pair automatically over
+SSH.
 
 Genuinely external inputs that stay human-held: the initial secret values and the
 operator recovery key. Their origin, storage, use order and recovery procedure are
@@ -170,9 +207,17 @@ path is a separate later decision and is not silently added by this design.
 
 ## 8. Verification gates before this is called done
 
-Static: `nix flake check` and the image build succeed; artifact format and sha256
-recorded; `terraform -chdir=terraform fmt -check -diff`, `validate`, and
-`plan -detailed-exitcode` succeed with the replacement diff explicitly reviewed.
+Static/source (currently passing): `nix fmt --check`, `nix flake check`, `bash -n`,
+`shellcheck`, SOPS `filestatus`, reviewer PASS, T3 `policy check`, and the pinned
+OpenCode config acceptance. `terraform fmt -check -diff` and `validate` also pass.
+
+Artifact (currently blocked): the image build succeeds with registered NAR hash ==
+computed hash, two equal SHA256 reads, and a clean `qemu-img check`; the artifact
+sha256 is then recorded. No plan from the quarantined artifact is valid.
+
+Plan: `plan -detailed-exitcode` succeeds with the replacement diff explicitly
+reviewed. The initial cutover follows the reviewed three-apply A/B/C sequence (a
+normal apply is forbidden); step C ends with a no-change plan.
 
 Runtime: UEFI boot; MAC-matched `192.168.1.211/24`; SSH login as `agent` with the
 dedicated key; `qemu-guest-agent` visible to the Proxmox API; scripted age-key
@@ -188,14 +233,17 @@ Debian fallback and no preservation of the current guest.
 
 ## 9. Open claims — do not restate as verified facts
 
-- First boot of the image on this PVE/OVMF, and `import_from`-change/replacement
-  semantics.
-- Exact provider checksum behaviour for a local `source_file` upload at
-  `bpg/proxmox` 0.123.1 — confirm the supported fields before relying on them.
-- Presence, attribute names and versions of OpenCode V2 and T3 Code in the pinned
-  nixpkgs revision.
-- Exact T3/OpenCode service units, ports, exposure and client authentication;
+- First boot of the image on this PVE/OVMF, guest-agent timing, and actual runtime
+  replacement.
+- `disk.import_from` is planned as an in-place swap, and a first-time image create
+  does not trigger `replace_triggered_by`; both are plan-verified, but an actual
+  replacement has not run.
+- Provider checksum behaviour for a local `source_file` upload at `bpg/proxmox`
+  0.123.1: the HCL validates, but no upload has executed.
+- Actual `sops-nix` activation on this image; end-to-end scripted key delivery.
+- T3/OpenCode service start, client authentication beyond loopback/SSH, and
   migration of current desktop settings.
-- `sops-nix` activation specifics on this image; end-to-end scripted key delivery.
 - Per-provider OAuth versus API-key/environment readiness.
 - Zero-touch rebuild: not yet demonstrated.
+- Host storage integrity: the local Nix store mismatch is unresolved, and no
+  hardware diagnosis is complete.

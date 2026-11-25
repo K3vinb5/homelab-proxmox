@@ -1,32 +1,73 @@
 # Proxmox Infrastructure Specification
 
 Status: this file specifies the **intended target**. Only a transitional Debian
-VM is applied today — see "Target versus current implementation". Executed
-evidence, verified facts and open gaps are in `STATUS.md`; the ordered rebuild
-procedure is in `README.md`.
+VM is applied today — see "Target versus current implementation". The NixOS
+implementation exists as **uncommitted, unapplied work in progress**: source
+review and static checks pass, but no image artifact can be built because of a
+local Nix store integrity failure, so nothing target-side has run on the VM.
+Executed evidence, verified facts and open gaps are in `STATUS.md`; the ordered
+rebuild procedure is in `README.md`.
 
 Terraform configuration lives in `terraform/`; run every Terraform command from
 the repository root with `terraform -chdir=terraform ...`.
 
 The selected design for the NixOS guest — image build and import, ownership split,
 default tools, secrets source, per-consumer delivery and key bootstrap — is
-recorded in `docs/nixos-agent-dev-design.md`. It is a design record, not an
-implemented state, and it does not change what is applied today.
+recorded in `docs/nixos-agent-dev-design.md`. The uncommitted implementation
+follows it; the document remains a design record, not evidence of an applied
+state.
 
 ## Target versus current implementation
 
-| Area | Intended target (this specification) | Current implementation (transitional) |
+| Area | Intended target (this specification) | Current implementation (applied / uncommitted) |
 | --- | --- | --- |
-| Proxmox resources | Terraform configuration in `terraform/`, local state | Applied 2026-11-25: pinned Debian image + VMID 100 `agent-dev` |
-| Guest operating system | NixOS, declared in Git | Debian 13.8 trixie from a pinned genericcloud qcow2 |
-| Guest packages, files, users, services | NixOS configuration in Git; secrets via SOPS + `sops-nix` (selected design, D5; not implemented) | `cloud-init` bootstrap plus one manual `apt-get install qemu-guest-agent` over SSH |
+| Proxmox resources | Terraform configuration in `terraform/`, local state | Applied 2026-11-25: pinned Debian image + VMID 100 `agent-dev`. Uncommitted NixOS HCL exists but is not applied |
+| Guest operating system | NixOS, declared in Git | Debian 13.8 trixie from a pinned genericcloud qcow2; an uncommitted NixOS flake exists, image build blocked |
+| Guest packages, files, users, services | NixOS configuration in Git; secrets via SOPS + `sops-nix` | `cloud-init` bootstrap plus one manual `apt-get install qemu-guest-agent` over SSH; NixOS modules and SOPS ciphertext exist uncommitted, never built or booted |
 | `agent-dev` role | Disposable test target for the NixOS design | Live, deletion-protected controller VM |
 | Any other VM | Distribution choice deferred — not specified | None |
 | Terraform backend | Local backend for now; remote backend/locking deferred (D6) | Local `terraform/terraform.tfstate` |
 
-Nothing in the target column is implemented. The Debian VM and its two-phase
-bootstrap exist only to prove the Proxmox layer; they are historical and will be
-replaced, not converted in place.
+No target item is applied or running. The uncommitted source declares the target
+configuration, but it has never produced a verified artifact or booted. The Debian
+VM and its two-phase bootstrap exist only to prove the Proxmox layer; they are
+historical and will be replaced, not converted in place.
+
+## NixOS implementation status (uncommitted)
+
+Present in the working tree, not committed and **not applied to any VM**:
+
+- `flake.nix` / `flake.lock` pin nixpkgs
+  `619c39f6eac5d1ed6b8f073a9414baf7034b2356` and sops-nix
+  `d5abe5e53200ad48254e8e6bd95e6cef94e66577`, and define both `agent-dev-image`
+  (minimal, secret-free first boot) and `agent-dev` (full, sops-nix + T3).
+- `inventory/agent-dev.json` + `inventory/agent-dev.pub` are the shared non-secret
+  guest facts read by both NixOS and Terraform.
+- `.sops.yaml` plus ciphertext `secrets/terraform.env` (operator-only) and
+  `secrets/agent-dev.yaml` (operator + guest recipient).
+- Guest modules: base system, OpenCode V2 configuration (pinned package 2.3.0,
+  model `neuralwatt/mimo-v2.6-pro`) and T3 Code headless `t3 serve` bound to
+  `127.0.0.1:3773` with a managed policy.
+- `tools/build-agent-dev.sh` (integrity-gated image build) and
+  `tools/bootstrap-agent-dev.sh` (SSH-stdin age key, then `nixos-rebuild switch`).
+- Terraform HCL wired to `build/agent-dev.qcow2`, the inventory, a content-hashed
+  `proxmox_virtual_environment_file` upload, no cloud-init, and
+  `replace_triggered_by` for later image changes.
+
+Acceptance is deliberately split, and the split is binding:
+
+- **Source/static — PASS**: independent reviewer PASS for the NixOS, secrets and
+  tools scope after corrections; `nix fmt --check`, `nix flake check`, `bash -n`,
+  `shellcheck`, SOPS `filestatus` and `git diff --check` pass; the T3 managed-policy
+  check passed; the pinned OpenCode 2.3.0 accepts the generated config.
+- **Artifact/build — BLOCKED**: local Nix store integrity failure. No valid image
+  artifact exists; the previous one is quarantined (see `STATUS.md`, evidence 12).
+- **Target/runtime — UNAPPLIED**: no Proxmox change, no replacement, no boot. The
+  live guest is still Debian. This project is **not** fully rebuildable.
+
+The reviewed cutover sequence (A/B/C) and its exact checkpoints are in `README.md`;
+no step has been executed. A normal `terraform apply` is **forbidden** for the
+initial cutover even after a valid artifact exists.
 
 ## Verified Proxmox baseline
 
@@ -66,17 +107,21 @@ target: the guest is replaced, not migrated in place. The user treats
 `agent-dev` as disposable for testing, replacement, and eventual deletion.
 
 Even so, both deletion guards stay in place (D4) until a replacement plan has
-been separately inspected and approved. This change performs no apply, destroy,
-or replacement.
+been separately inspected and approved. A three-apply cutover sequence with
+reviewed checkpoints is documented in `README.md`; none of it has been executed,
+and this change performs no apply, destroy, or replacement.
 
 ### D4 — Deletion guards remain until an approved replacement plan
 
 Proxmox `protection = true` and Terraform `lifecycle { prevent_destroy = true }`
 stay exactly as they are. Removing or weakening either one is an explicit-review
 operation tied to a specific replacement plan, never a side effect of a guest OS
-change.
+change. The initial cutover therefore uses the reviewed A/B/C sequence in
+`README.md`: protection is lowered only on a dedicated cutover commit, the
+replacement is applied only from an inspected saved `-replace` plan, and the
+guards are restored before the final no-change plan.
 
-### D5 — Selected secrets design: SOPS + age as the common encrypted-Git source (design selected, not implemented)
+### D5 — Selected secrets design: SOPS + age as the common encrypted-Git source (selected; source uncommitted, not deployed)
 
 Selected design for secrets, chosen over `git-crypt`:
 
@@ -110,12 +155,15 @@ supplied through the process environment (never as variables that become
 resource/state inputs). `sensitive = true` on an output redacts CLI text only — it
 does not remove the value from state.
 
-Status: **research concluded, design selected, nothing implemented.** The age
-identity bootstrap and recovery mechanism is specified as a scripted SSH-stdin
+Status: **selected, and implemented in uncommitted source — not deployed.** The
+age identity bootstrap and recovery mechanism is specified as a scripted SSH-stdin
 delivery plus an operator-held recovery identity (`docs/nixos-agent-dev-design.md`
-§5). Initial secret values and the recovery key remain external, human-held inputs
-with a documented procedure and no committed values. Do not read this as approval
-to add secrets handling, change credentials, or pick container/Kubernetes tooling.
+§5). `.sops.yaml` and the two ciphertext files exist in the working tree and pass
+`sops filestatus`; no private identity is committed. Initial secret values and the
+recovery key remain external, human-held inputs with a documented procedure and no
+committed values, and the recovery copy is not yet independently backed up. Do not
+read this as approval to deploy secrets, change credentials, or pick
+container/Kubernetes tooling.
 
 ### D6 — Terraform backend stays local for now
 
@@ -140,9 +188,9 @@ those providers are secrets and follow D5.
 The selected T3 deployment path is recorded in `docs/nixos-agent-dev-design.md`
 §2: headless `t3 serve`, using T3's OpenCode driver so OpenCode owns provider
 credentials, with non-secret configuration plaintext in Git and credentials
-encrypted. The exact service units, ports and exposure are still unspecified: they
-must come from supported T3/OpenCode documentation at implementation, never from
-guesswork in this specification.
+encrypted. The uncommitted implementation selects loopback `t3 serve` on
+`127.0.0.1:3773` plus a managed policy (design §2); those units, ports and exposure
+are static source, not runtime-verified behaviour.
 
 ## Base guest configuration (target)
 
@@ -167,8 +215,10 @@ a later change justifies otherwise.
 
 1. A pinned, self-built NixOS qcow2 uploaded from a local path with
    `proxmox_virtual_environment_file` and imported into the VM, checksum-verified at
-   upload (`docs/nixos-agent-dev-design.md` §1). The current pinned Debian download
-   belongs to the transitional implementation and is not the target artifact.
+   upload (`docs/nixos-agent-dev-design.md` §1). The uncommitted HCL implements
+   this path against `build/agent-dev.qcow2`, but no valid artifact exists yet. The
+   current pinned Debian download belongs to the transitional implementation and is
+   not the target artifact.
 2. `proxmox_virtual_environment_vm.agent_dev`: VMID 100, `local-lvm`, `vmbr0`,
    UEFI/q35, guest agent, no cloud-init in the target (D2).
 3. Static address `192.168.1.211` requires confirmation as unused and a Huawei
@@ -189,6 +239,22 @@ a later change justifies otherwise.
   recorded before first use (design §1).
 - The user reviews the plan and confirms `192.168.1.211` or selects a replacement.
 
+Static/source acceptance is necessary but not sufficient: the source checks in
+`README.md` pass, while the artifact gate is currently failing.
+
+### Before the initial cutover
+
+- A verified artifact exists: `tools/build-agent-dev.sh` succeeded, the store's
+  registered NAR hash equals the computed hash, two SHA256 reads agree, and
+  `qemu-img check` is clean. A quarantined store path is never uploaded or booted.
+- The replacement is the explicit saved `-replace` plan from cutover step B, not a
+  normal `apply`, and it shows exactly the VM delete+create plus the old Debian
+  download deletion and new Nix image creation.
+- `protection = false` is already applied by step A, and `prevent_destroy` is false
+  only for that one replacement run. Both are restored in step C, and step C ends
+  with a no-change plan.
+- No direct Proxmox API write and no Terraform state surgery is used at any step.
+
 ### After an approved apply
 
 - The VM exists with the approved CPU/RAM/disk, deletion protection enabled, and a
@@ -199,6 +265,8 @@ a later change justifies otherwise.
 - T3 Code server and OpenCode V2 are installed by default with their non-secret
   provider configuration present; no plaintext secret exists in the Nix store,
   state, `cloud-init`, or logs.
+- The one-time desktop `Add Environment -> SSH` pairing to `agent@192.168.1.211` is
+  done; later rebuild pairing is automatic over SSH.
 - A destroy plan is still rejected by the lifecycle policy.
 
 ## Operational boundary

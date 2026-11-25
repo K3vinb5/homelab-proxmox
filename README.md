@@ -4,13 +4,14 @@ Terraform for the Proxmox VE 9.2 `pve` node, plus the target NixOS guest
 configuration for `agent-dev`.
 
 Current reality, stated plainly: Terraform manages one **transitional** Debian VM
-(VMID 100, `agent-dev`) that was applied on 2026-11-25. The intended target is
-NixOS for that guest, with Terraform owning only the Proxmox resources. The NixOS
-configuration and the NixOS image pin are **not implemented**; the selected
-provisioning, tooling and secrets design is recorded in
-`docs/nixos-agent-dev-design.md` and is not yet built. See `SPEC.md` for the target
-and `STATUS.md` for what is actually applied, verified, and still open. This
-repository cannot yet rebuild the intended guest from scratch.
+(VMID 100, `agent-dev`) that was applied on 2026-11-25. The NixOS guest is
+implemented as **uncommitted, unapplied work in progress**: the flake pins, guest
+modules, SOPS ciphertext, build/bootstrap scripts and Terraform wiring exist and
+pass source review, but a local Nix store integrity failure blocks the image
+artifact, so no valid target-side artifact has been produced, applied or booted.
+See `SPEC.md` for the target, `STATUS.md` for what is applied and blocked, and
+`docs/nixos-agent-dev-design.md` for the design. This repository cannot yet rebuild
+the intended guest from scratch, and the live VM is still Debian.
 
 `SPEC.md` is the binding specification. Read it before changing anything here.
 
@@ -22,26 +23,31 @@ repository cannot yet rebuild the intended guest from scratch.
 | `terraform/.terraform.lock.hcl` | Committed provider lock file |
 | `terraform/terraform.tfstate`, `terraform/terraform.tfstate.backup` | Local state, mode 0600, Git-ignored |
 | `terraform/.terraform/` | Initialized provider/backend metadata, Git-ignored |
-| `docs/nixos-agent-dev-design.md` | Selected NixOS provisioning, tooling, secrets and bootstrap design (not implemented) |
-| NixOS configuration | Not yet added |
+| `flake.nix`, `flake.lock` | Pinned NixOS inputs; `agent-dev-image` (minimal first boot) and `agent-dev` (full) |
+| `nix/` | Guest modules and both host configurations (uncommitted, unapplied) |
+| `inventory/` | Non-secret guest facts and `agent` SSH public key, shared by NixOS and Terraform |
+| `secrets/terraform.env`, `secrets/agent-dev.yaml` | SOPS ciphertext only: Terraform env (operator) and guest secrets (operator + guest) |
+| `tools/build-agent-dev.sh`, `tools/bootstrap-agent-dev.sh` | Integrity-gated image build; later SSH-stdin age key plus full switch |
+| `build/` | Git-ignored build output; currently no valid artifact |
+| `docs/nixos-agent-dev-design.md` | Selected NixOS provisioning, tooling, secrets and bootstrap design (implementation exists uncommitted, blocked) |
 | `SPEC.md`, `STATUS.md` | Intended state, observed state |
 
 All Terraform commands are run from the repository root with
 `terraform -chdir=terraform ...`.
 
-## Target architecture (not implemented)
+## Target architecture (uncommitted, unapplied)
 
 | Layer | Owns |
 | --- | --- |
 | Terraform (`terraform/`) | Proxmox VM hardware, disks, NICs, the pinned image artifact, deletion protection — no cloud-init in the target |
-| NixOS configuration (to be added) | Guest OS, packages, configuration files, users, enabled/running services, including the MAC-matched static network |
-| SOPS + age (selected design) | Common encrypted-secrets source in Git for Terraform credentials, NixOS guests, containers, and Kubernetes; plaintext never in Nix store, cloud-init, state, or logs |
+| NixOS configuration (`flake.nix`, `nix/`) | Guest OS, packages, configuration files, users, enabled/running services, including the MAC-matched static network |
+| SOPS + age (`.sops.yaml`, `secrets/`) | Common encrypted-secrets source in Git for Terraform credentials, NixOS guests, containers, and Kubernetes; plaintext never in Nix store, cloud-init, state, or logs |
 
 Required default guest tools: **T3 Code server** and **OpenCode V2**, with
-provider-ready non-secret configuration in Git. The selected deployment and
-secrets design is in `docs/nixos-agent-dev-design.md`; it is not implemented, and
-exact service units, ports and exposure are still to be taken from supported docs.
-Distribution choice for any VM other than `agent-dev` is deferred.
+provider-ready non-secret configuration in Git. The uncommitted modules configure
+OpenCode 2.3.0 and `t3 serve` on loopback `127.0.0.1:3773` with a managed policy;
+they are source only, not running anywhere. Distribution choice for any VM other
+than `agent-dev` is deferred.
 
 ## Pinned versions
 
@@ -56,9 +62,15 @@ Distribution choice for any VM other than `agent-dev` is deferred.
   - sha512: `76488ba3bea2349cc595fedad7748b8ba98d6b36da398eaf2bbbae3db896ba1017d4ff41cd277926784cef2c1c11145a0d600f9b4afde9b8f174d698db0cda03`
   - from https://cloud.debian.org/images/cloud/trixie/20261123-2671/SHA512SUMS
   - Proxmox re-verifies the same sha512 during download (`checksum_algorithm = "sha512"`).
-- NixOS image: **not pinned yet**. The design builds it from an exact nixpkgs
-  revision and records the artifact checksum before use (design §1); no `latest`
-  reference is acceptable.
+- NixOS source inputs (uncommitted): nixpkgs
+  `619c39f6eac5d1ed6b8f073a9414baf7034b2356`, sops-nix
+  `d5abe5e53200ad48254e8e6bd95e6cef94e66577` (nixpkgs follows).
+- Guest tools in that revision: OpenCode `2.3.0`, T3 Code `0.1.8`; the configured
+  model id is `neuralwatt/mimo-v2.6-pro`.
+- NixOS image artifact: **none**. `tools/build-agent-dev.sh` is wired to pin and
+  record the sha256, but the local Nix store integrity failure blocks the build;
+  the previous artifact was quarantined (see `STATUS.md`, evidence 12). No
+  `latest` reference is acceptable.
 - SSH keypair: `~/.ssh/homelab_agent_dev_ed25519` (ed25519, no passphrase),
   fingerprint `SHA256:hB1NG8KYzHDYYJn8KswI9Jcpco5qR5+TRkknYc1TQKI`.
   Only the `.pub` is read by Terraform (current) and by the NixOS configuration
@@ -129,6 +141,28 @@ sha256sum terraform/terraform.tfstate /tmp/opencode/homelab-proxmox-evidence/ter
 
 `sha256sum` output is safe to record; never `cat` the state.
 
+## NixOS source checks (static — artifact build blocked)
+
+Recorded in evidence 09–13 and the implementation review. These are
+**source/static acceptance only**: no image, boot, guest or service has been
+verified.
+
+| Check | Result |
+| --- | --- |
+| Independent reviewer, NixOS/secrets/tools scope | PASS after corrections |
+| `nix fmt -- --check .` | exit 0 |
+| `nix flake check` | exit 0 |
+| `bash -n tools/*.sh` | ok |
+| `shellcheck tools/*.sh` | no findings |
+| `sops filestatus` on both ciphertext files | `{"encrypted":true}` |
+| T3 managed-policy `policy check` | passed (pinned `t3code` 0.1.8) |
+| OpenCode config acceptance | pinned 2.3.0 parses it; model id `neuralwatt/mimo-v2.6-pro` |
+| `git diff --check` | clean |
+
+`tools/build-agent-dev.sh` is designed to refuse publication when a read is bad,
+so a failing build is an integrity signal, not a retry prompt. Do not upload,
+repair or boot the quarantined store path.
+
 ## Fresh-start procedure (target — blocked, do not treat as executable)
 
 Ordered path from an empty host or replacement VM to the intended NixOS guest.
@@ -147,31 +181,72 @@ yet rebuildable.
    `terraform/terraform.tfstate` before planning; never start from a fresh empty
    state over existing resources. Any state migration is an explicit-review
    operation.
-5. **BLOCKED — pin the NixOS image** — the design selects a self-built EFI qcow2
-   from the guest flake, uploaded via `proxmox_virtual_environment_file` and
-   imported into the VM (`docs/nixos-agent-dev-design.md` §1). Not done: no flake,
-   no pinned nixpkgs revision, no recorded artifact checksum, and `terraform/main.tf`
-   still downloads Debian.
-6. **BLOCKED — author the NixOS guest configuration** — base guest configuration
-   per `SPEC.md` plus the required OpenCode V2 and T3 Code defaults (design §2).
-   Package availability in the pinned nixpkgs revision and the exact service
-   definitions are unverified; take them from supported docs, do not guess.
-7. **BLOCKED — secrets** — SOPS + age is the selected common encrypted-Git source
-   (design §3–§5): `sops exec-env` for Terraform, `sops-nix` into `/run/secrets` for
-   NixOS, root-only runtime files for containers, GitOps SOPS decryption only if
-   Kubernetes is later chosen. Nothing exists yet — no `.sops.yaml`, no encrypted
-   files, no age identities, no scripted key delivery. Initial secret values and the
-   operator recovery key remain external inputs. Non-secret provider settings stay in
-   plaintext Git; Terraform sensitive values would still be plaintext in local state,
-   so provider credentials stay in the process environment.
-8. **Review the plan** — `fmt`/`validate`/`plan` from the repository root as shown
-   above, then user review of the diff and of `192.168.1.211`.
-9. **Apply, then verify from inside the guest** — guest agent address reported by
-   the API, `agent` sudo/DNS/HTTPS, OpenSSH and T3/OpenCode services active, a
-   follow-up plan reporting no drift, and deletion guards still enforced.
-10. **Keep both deletion guards** (`protection = true`,
-    `lifecycle { prevent_destroy = true }`) through every step. Replacing the guest
-    requires a separate inspection of the plan that removes them.
+5. **BLOCKED — build and pin the image artifact** — `tools/build-agent-dev.sh`
+   builds the `qemu-efi` image from the pinned flake and publishes
+   `build/agent-dev.qcow2` only after its integrity gates pass. It cannot currently
+   produce a valid artifact: the local Nix store returns content that does not match
+   the NAR hash Nix registered, and the corrected clean build failed with an
+   `hwdb.bin` hash mismatch (`STATUS.md`, evidence 12). The original qcow2 and stale
+   build links were quarantined/removed; do not upload, patch or boot them.
+6. **BLOCKED — host storage health before any rebuild** — read-only diagnostics are
+   in progress (evidence 13). No hardware failure is proven, and no store deletion,
+   memtest, `fsck` or reboot has been approved or performed. A verified artifact and
+   a clean rebuild are prerequisites for step 8.
+7. **PARTIAL — secrets source exists as ciphertext only** — `.sops.yaml` and the two
+   ciphertext files are in the uncommitted tree and pass `sops filestatus`, but no
+   private identity is committed. Initial secret values and the operator recovery
+   key remain external, human-held inputs; the recovery copy is **not yet
+   independently backed up**. Local desktop toolchain installation and initial
+   secret generation are not yet codified and remain rebuild gaps. Non-secret
+   provider settings stay in plaintext Git; Terraform sensitive values would still
+   be plaintext in local state, so provider credentials stay in the process
+   environment.
+8. **Review the artifact and the plan** — the artifact gate must pass, then
+   `fmt`/`validate` and the plan from the repository root as shown above, with user
+   review of the diff and of `192.168.1.211`. A normal plan/apply is not the
+   cutover path (see below).
+9. **Cut over with the reviewed A/B/C sequence** — then verify the base guest
+   from inside: guest agent address reported by the API, `agent` sudo/DNS/HTTPS,
+   OpenSSH active, a follow-up plan reporting no drift, and deletion guards still
+   enforced.
+10. **Bootstrap the full configuration** — `tools/bootstrap-agent-dev.sh` installs
+    the guest age identity over SSH stdin into `/var/lib/sops-nix/key.txt` (root
+    0600) and switches to `.#agent-dev`. Then verify T3/OpenCode are active. T3
+    needs a **one-time** desktop `Add Environment -> SSH` to
+    `agent@192.168.1.211`; later rebuilds pair automatically over SSH. Host keys are
+    TOFU (`accept-new`), so a rebuild needs `--replace-host-key` to drop the stale
+    entry.
+11. **Keep both deletion guards** (`protection = true`,
+    `lifecycle { prevent_destroy = true }`) in every commit except the two reviewed
+    cutover commits, and re-assert them in step C.
+
+### Cutover sequence A/B/C (reviewed checkpoints, none executed)
+
+Prerequisites: a verified artifact and a passing artifact gate, plus user review of
+`192.168.1.211`. A normal `terraform apply` is **forbidden** for the initial
+cutover: bpg plans `disk.import_from` changes in place, and a single replacement
+apply would stop the old VM and then fail deletion because Proxmox `protection` is
+still enabled. No direct API writes and no state surgery are permitted.
+
+- **A — lower Proxmox protection, update only.** On a dedicated cutover commit,
+  Terraform must match the live Debian configuration except
+  `vm_protection_enabled = false`, with `prevent_destroy = true` unchanged. Require
+  a saved plan with **0 destroys** and only that protection update, apply it, then
+  confirm the guard state with a follow-up plan (not an API write).
+- **B — replace the VM from a saved plan.** On a second commit, restore the NixOS
+  Terraform configuration and temporarily set `prevent_destroy = false`. Create the
+  explicit plan with `-replace=proxmox_virtual_environment_vm.agent_dev` and inspect
+  it: exactly the `agent-dev` VM delete+create, the old Debian download deletion,
+  the new Nix image creation, and no other resource. Apply **only that saved plan
+  file**.
+- **C — restore guards.** On a third commit, restore the final configuration
+  (`protection` default true, `prevent_destroy = true`), apply the in-place
+  protection restore, then require `plan -detailed-exitcode` to report no changes.
+
+Why not one apply: Proxmox refuses to delete a protected VM, so the replacement
+would stop the guest first and then abort at the delete. Step A is what makes the
+later replacement deletable; step C is what restores the guard. No step A/B/C has
+been executed, and the live VM remains Debian.
 
 ## Historical record: transitional Debian bootstrap (executed 2026-11-25)
 
@@ -214,17 +289,26 @@ held `ipv4_addresses = [["127.0.0.1"], ["192.168.1.211"]]` plus
 
 ## Current limitations
 
-- **Target guest not implemented.** The guest is Debian; the NixOS image pin,
-  NixOS configuration, and both required default tools are absent. Steps 5–7 of the
-  fresh-start procedure are blocked.
+- **Target guest unapplied and its artifact blocked.** The guest is Debian. The
+  uncommitted NixOS source exists and passes source review, but a local Nix store
+  integrity failure blocks the image, so steps 5–7 of the fresh-start procedure
+  remain blocked and nothing target-side has booted.
+- **Host storage integrity is an open blocker.** NAR/content mismatches occur on
+  unrelated store paths and the corrected clean build failed on `hwdb.bin`. Only
+  read-only diagnostics have run; no hardware failure is proven and no store
+  deletion, memtest, `fsck` or reboot has been approved or performed. Do not treat
+  concurrent builds or `qemu-img` as the cause — the disposable-copy test excluded
+  the latter.
 - **Local state, no locking.** State is `terraform/terraform.tfstate`, mode 0600,
   Git-ignored. Do not run two applies at once; remote backend and locking are a
   deferred follow-up.
-- **Secrets design is selected, not implemented.** SOPS + age is the chosen common
-  encrypted-Git source (`docs/nixos-agent-dev-design.md` §3–§5), including the
-  scripted age-key bootstrap. Nothing exists yet: no `.sops.yaml`, encrypted files,
-  age identities, or delivery path (Terraform env injection, `sops-nix`, container
-  runtime files, Kubernetes GitOps decryption). Do not assume any is in place.
+- **Secrets source exists as ciphertext, not as a deployed path.** SOPS + age is
+  the chosen common encrypted-Git source (`docs/nixos-agent-dev-design.md` §3–§5).
+  `.sops.yaml`, `secrets/terraform.env` and `secrets/agent-dev.yaml` exist
+  uncommitted and pass `sops filestatus`; private identities stay outside Git. No
+  identity has been deployed to a guest, the initial values are still external, and
+  the operator recovery copy is not independently backed up. Local desktop
+  toolchain installation and initial secret generation are not codified yet.
 - **Terraform state can hold plaintext.** Sensitive variables and sensitive resource
   arguments are plaintext in local state; provider credentials must stay in the
   process environment, never become resource/state inputs.

@@ -3,11 +3,85 @@
 Last executed: 2026-11-25. Machine: desktop → Proxmox VE 9.2.41 `pve` at
 `https://192.168.1.210:8006/`.
 
-Current guest is a **transitional Debian 13** VM. The intended target (NixOS guest
-configured from Git, T3 Code server + OpenCode V2 by default, SOPS-based secrets) is
-**not implemented**; this file records only what was actually executed and verified.
-Terraform files now live in `terraform/` and every command runs from the repository
-root as `terraform -chdir=terraform ...`.
+Current guest is a **transitional Debian 13** VM. The NixOS target (configured from
+Git, T3 Code server + OpenCode V2 by default, SOPS-based secrets) now exists as
+**uncommitted, unapplied source**: source review and static checks pass, but a local
+Nix store integrity failure blocks the image artifact, so no valid target-side
+artifact has been produced, applied or booted. This file records what was actually
+executed and
+verified, and separates that from source-only acceptance. Terraform files live in
+`terraform/` and every command runs from the repository root as
+`terraform -chdir=terraform ...`.
+
+## 2026-11-25 — NixOS implementation (uncommitted, unapplied)
+
+Work exists only in the working tree; nothing was committed, pushed or applied. **No
+Proxmox or guest change occurred during this work**, and the live VM is still the
+Debian guest described below.
+
+Present but uncommitted:
+
+- `flake.nix` / `flake.lock` pin nixpkgs
+  `619c39f6eac5d1ed6b8f073a9414baf7034b2356` and sops-nix
+  `d5abe5e53200ad48254e8e6bd95e6cef94e66577`; outputs `agent-dev-image` (minimal,
+  secret-free first boot) and `agent-dev` (full, sops-nix + T3).
+- `inventory/agent-dev.json` + `inventory/agent-dev.pub`.
+- `.sops.yaml` plus ciphertext `secrets/terraform.env` and `secrets/agent-dev.yaml`.
+- `nix/modules/base.nix`, `opencode.nix`, `t3code.nix` and both host files;
+  OpenCode 2.3.0 configuration with model `neuralwatt/mimo-v2.6-pro`; T3
+  `t3 serve` on loopback `127.0.0.1:3773` with a managed policy.
+- `tools/build-agent-dev.sh`, `tools/bootstrap-agent-dev.sh`.
+- Terraform HCL wired to `build/agent-dev.qcow2`, the inventory, a content-hashed
+  file upload, no cloud-init and `replace_triggered_by`.
+
+### Source acceptance — PASS (static only)
+
+Independent reviewer PASS for the NixOS, secrets and tools source scope after
+corrections.
+
+| Check | Result |
+| --- | --- |
+| `nix fmt -- --check .` | exit 0 |
+| `nix flake check` | exit 0 |
+| `bash -n tools/*.sh` | ok |
+| `shellcheck tools/*.sh` | no findings |
+| `sops filestatus` on both ciphertext files | `{"encrypted":true}` |
+| T3 managed-policy `policy check` | passed earlier (pinned `t3code` 0.1.8) |
+| OpenCode config acceptance | pinned 2.3.0 parses it; model id `neuralwatt/mimo-v2.6-pro` |
+| `git diff --check` | clean |
+
+This is **not** runtime acceptance: no image was booted, no guest was contacted, and
+no T3/OpenCode service or provider-authenticated request ran.
+
+### Artifact/build — BLOCKED (local Nix store integrity)
+
+- The original qcow2 (`08dd…-nixos-disk-image`) is **quarantined**: its content no
+  longer matches the NAR hash Nix registered. Stale `build/agent-dev-image`,
+  `build/agent-dev.qcow2` and its sidecar were removed so nothing can pick it up.
+- NAR/content mismatches also occur on unrelated store paths. The corrected clean
+  build failed with an `hwdb.bin` hash mismatch (registered
+  `sha256-oPMOSlO…` vs computed `sha256-tvZD+L…`). Evidence 12.
+- `qemu-img` did not cause it: the disposable-copy test showed `info`/`check` are
+  read-only. Concurrent builds are **not** established as the root cause.
+- Read-only host storage diagnostics are **in progress** (evidence 13). No hardware
+  failure is proven. No store deletion, memtest, `fsck` or reboot has been approved
+  or performed.
+- No valid image artifact and no valid replacement plan exists today.
+
+### Terraform — wired, never applied
+
+The HCL uses the local artifact, the inventory, a content-hashed upload, no
+cloud-init and `replace_triggered_by`. Verified bpg 0.123.1 behaviour: a
+`disk.import_from` change is otherwise planned in place, and a **first-time create**
+of the image resource does not activate `replace_triggered_by`; the initial cutover
+therefore requires an explicit reviewed `-replace`. A normal apply is **forbidden**
+for the initial cutover even after the artifact is fixed: it would stop the guest
+and then fail at the delete because Proxmox `protection` is still enabled.
+
+All Terraform plans from evidence 11 are **provisional/invalid** because the
+artifact they pinned was quarantined. The required three-apply cutover (A/B/C) is
+documented in `README.md`; none of it has been executed. There was no direct API
+write and no state surgery.
 
 ## Applied changes — guest bootstrap (executed before the relocation)
 
@@ -67,7 +141,8 @@ written to `docs/nixos-agent-dev-design.md` and linked from `SPEC.md` and
   networking, packages, services and `qemu-guest-agent` from first boot.
   `nixos-anywhere` + Disko rejected for this VM.
 - **Tools**: OpenCode V2 and T3 Code (headless `t3 serve`; T3's OpenCode driver owns
-  provider credentials). Availability in the chosen nixpkgs revision is unverified.
+  provider credentials). Availability was unverified at research time; later source
+  checks confirmed packages OpenCode 2.3.0 and T3 0.1.8, without runtime proof.
 - **Secrets**: SOPS + age selected (`git-crypt` rejected). Per-context age
   identities, public recipients in `.sops.yaml`, private keys outside Git with an
   operator recovery copy. Delivery: `sops exec-env` (Terraform), `sops-nix`
@@ -77,10 +152,12 @@ written to `docs/nixos-agent-dev-design.md` and linked from `SPEC.md` and
   `nixos-rebuild`/service activation. Initial values and the operator recovery key
   stay external, human-held.
 
-Still unverified, and not to be described as working: first boot on this PVE/OVMF,
-`import_from`-change replacement semantics, package presence/versions, exact
-T3/OpenCode units/ports/exposure/client auth, end-to-end scripted key delivery,
-OAuth-versus-API-key readiness, and any zero-touch rebuild.
+Still unverified at that point: first boot on this PVE/OVMF, `import_from`-change
+replacement semantics, package presence/versions, exact T3/OpenCode
+units/ports/exposure/client auth, end-to-end scripted key delivery,
+OAuth-versus-API-key readiness, and any zero-touch rebuild. The source items are
+partly covered by the later implementation section above; every runtime item is
+still unverified.
 
 | Command | Exit | Result |
 | --- | --- | --- |
@@ -88,7 +165,8 @@ OAuth-versus-API-key readiness, and any zero-touch rebuild.
 
 ## Decisions recorded (2026-11-25)
 
-Recorded in `SPEC.md`; none of the target items below is implemented:
+Recorded in `SPEC.md`; none of the target items below is applied, though source
+now exists uncommitted where noted:
 
 - Only `agent-dev` targets NixOS; other VM distro choices are deferred.
 - Terraform owns Proxmox resources; the NixOS configuration owns the guest OS,
@@ -96,24 +174,26 @@ Recorded in `SPEC.md`; none of the target items below is implemented:
 - The Debian VM and its two-phase bootstrap are transitional/historical. Debian is
   not preserved or used for the target; `agent-dev` is disposable for
   testing/replacement/deletion.
-- Both deletion guards stay until a separately inspected replacement plan; this
-  change performed no apply/destroy.
+- Both deletion guards stay until a separately inspected replacement plan; no
+  apply/destroy has been performed.
 - T3 Code server and OpenCode V2 are required default tools in the target guest,
   with non-secret provider configuration in Git. The selected deployment — headless
   `t3 serve`, with T3's OpenCode driver so OpenCode owns provider credentials — is in
-  `docs/nixos-agent-dev-design.md` §2; exact units, ports and exposure remain
-  unspecified.
+  `docs/nixos-agent-dev-design.md` §2. The uncommitted source specifies loopback
+  `t3 serve` on 3773 and a managed policy; runtime remains unverified.
 - SOPS + age is the **selected** common encrypted-Git secrets source (not
   `git-crypt`), scoped beyond the guest to Terraform provider credentials and future
   container/Kubernetes VMs. Per-platform delivery and the scripted age-key bootstrap
-  are specified in `docs/nixos-agent-dev-design.md` §4–§5 and are not implemented.
+  are specified in `docs/nixos-agent-dev-design.md` §4–§5, exist partly in uncommitted
+  source, and are not deployed.
 - Local Terraform backend/state remains; remote backend and locking are deferred.
   No hardening pass: `required_version`, `ignore_changes`, provider
   privileges/TLS, CI, and scanners are unchanged.
 
 ## Live VM (verified via API and inside the guest)
 
-Transitional Debian guest; the target guest configuration does not exist yet.
+Transitional Debian guest, unchanged by the 2026-11-25 implementation work. The
+NixOS target exists only as uncommitted source and has never booted here.
 
 - VMID 100, `agent-dev`, `status=running`, `qmpstatus=running`, `onboot=1`, `protection=1`.
 - 8 vCPU (`cores=8`, `sockets=1`, CPU type `x86-64-v2-AES`), `memory=12288` MiB.
@@ -171,6 +251,17 @@ Transitional Debian guest; the target guest configuration does not exist yet.
   `-lockfile` plan attempt, and the lock-file checksum before/after)
 - `08-pre-reorg-terraform.tfstate` (mode 0600; pre-move state copy, sha256
   `66e7733f831b6614c2b980c0938daf347b4ea99a7f30700d7ab1bc263aa17988`)
+- `09-local-toolchain.log` (mode 0600; unprivileged nix-portable v012 install and
+  checksum pin, no root or system Nix)
+- `10-nixos-build-secrets.log` (mode 0600; flake pins, package presence, OpenCode
+  migration and acceptance, T3 policy check, SOPS ciphertext, source corrections)
+- `11-terraform-nixos-plan.log`, `11-terraform-nixos-replacement-plan.txt` (mode
+  0600; plan-only wiring, provisional plan, guard/`-replace` behaviour; invalidated
+  by the quarantined artifact)
+- `12-qcow2-integrity.log` (mode 0600; quarantined artifact forensics, disposable
+  `qemu-img` test, hardened clean-build attempt blocked by `hwdb.bin` mismatch)
+- `13-storage-diagnostics.log` (mode 0600; read-only storage diagnostics, in
+  progress, no hardware failure proven)
 
 Note: the first SSH readiness loop failed on a zsh quoting mistake in the retry
 helper (the whole option string was passed as one `-i` argument). No
@@ -180,30 +271,42 @@ arguments and connected on the first attempt of the retry
 
 ## Unresolved / follow-ups
 
-- **Target guest not implemented**: no NixOS image pin, no NixOS configuration, no
-  T3 Code server or OpenCode V2. The project is not yet rebuildable to the intended
-  state (`README.md` "Fresh-start procedure", steps 5–7).
-- **T3 Code / OpenCode research concluded as a design, not verified in code**: the
-  selected headless `t3 serve` + OpenCode-driver deployment is in
-  `docs/nixos-agent-dev-design.md` §2. Package availability, units, ports and
-  exposure still need supported-doc confirmation at implementation.
-- **Secrets are a selected design, not implemented**: SOPS + age as the common
-  encrypted-Git source (chosen over `git-crypt`), with per-context age identities and
-  an operator recovery copy; delivery via `sops exec-env` (Terraform), `sops-nix`
-  (NixOS), root-only runtime files (containers), GitOps SOPS decryption only if
-  Kubernetes. No `.sops.yaml`, encrypted file, identity or delivery path exists yet.
+- **Target guest unbuilt and unapplied**: the NixOS flake, modules, SOPS ciphertext
+  and tooling exist uncommitted and pass source review, but the local Nix store
+  integrity failure blocks the image. The project is not yet rebuildable to the
+  intended state (`README.md` "Fresh-start procedure", steps 5–7).
+- **Host storage integrity blocks the build**: quarantined qcow2, unrelated NAR
+  mismatches and an `hwdb.bin` failure in the clean build. Diagnosis is read-only and
+  incomplete; no hardware failure is proven, and no store deletion, memtest, `fsck`
+  or reboot is approved.
+- **T3 Code / OpenCode exist as source, not runtime**: the uncommitted headless
+  `t3 serve` (loopback 3773, managed policy, OpenCode driver) and pinned OpenCode
+  2.3.0 config pass static checks, including the T3 `policy check`. No service has
+  started, no guest has booted, and no provider-authenticated request has run.
+- **Secrets: ciphertext exists, no deployed path**: SOPS + age remains the selected
+  common encrypted-Git source (chosen over `git-crypt`). `.sops.yaml` and both
+  ciphertext files pass `sops filestatus`, but no private identity is committed, no
+  identity has been installed on a guest, and initial values are still external.
   Terraform sensitive variables/arguments are still plaintext in local state, so
   provider credentials stay in the process environment.
-- **No zero-touch rebuild has been demonstrated**: the design's scripted age-key
-  delivery (`docs/nixos-agent-dev-design.md` §5) is unproven end to end, and provider
-  OAuth flows needing a human cannot satisfy it without API-key/env auth.
-- **Replacement plan required** before removing either deletion guard or replacing
-  the Debian guest; that plan needs its own review.
+- **Manual/external rebuild gaps, not solved**: local desktop toolchain installation
+  and initial secret generation are not codified; the private age recovery copy is
+  external and not yet independently backed up; the one-time T3 desktop
+  `Add Environment -> SSH` pairing is manual, and rebuild host-key trust is TOFU
+  (`--replace-host-key` for a reused address).
+- **No zero-touch rebuild has been demonstrated**: `tools/bootstrap-agent-dev.sh`
+  implements the scripted SSH-stdin age-key delivery and full switch, but it has
+  never been executed against a guest. Provider OAuth flows needing a human still
+  cannot satisfy zero-touch without API-key/env auth.
+- **Replacement cutover is planned but not executed**: the A/B/C sequence in
+  `README.md` is the only permitted path for the initial cutover; a normal apply is
+  forbidden. It still needs its own review, and no step has run.
 - Static IP `192.168.1.211` still depends on a Huawei DHCP reservation for MAC
   `02:ad:de:00:00:64`; the VM otherwise works only while the address is free.
 - `PROXMOX_VE_INSECURE=true` remains a temporary bootstrap exception until the
   Proxmox certificate is trusted.
 - Local state without locking; remote backend + locking is still pending.
 - Secure Boot keys are not pre-enrolled (`pre_enrolled_keys = false`).
-- No guest configuration management yet: the current guest has only `cloud-init`
-  plus the manual `qemu-guest-agent` install.
+- No guest configuration management is applied: the current guest has only
+  `cloud-init` plus the manual `qemu-guest-agent` install. The NixOS configuration
+  that replaces it is unbuilt and unapplied.
