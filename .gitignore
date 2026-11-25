@@ -35,6 +35,9 @@ build/
 result
 result-*
 
+# Local private inputs stay inside the repo for backup, but never enter Git.
+secrets/private/
+
 # Plaintext copies, decrypted files and private keys never enter Git
 *.pem
 # SOPS age identities: the default ~/.config/sops/age/keys.txt name must never be staged
