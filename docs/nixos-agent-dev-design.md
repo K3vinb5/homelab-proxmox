@@ -6,10 +6,12 @@ consolidated SOPS ciphertext, scripts and Terraform wiring are in the branch wor
 tree and pass source review; the implementation is **not yet committed** as an
 implementation commit and nothing has booted. The final image build (evidence 18)
 **failed before its integrity gates and publication**, on a store-path NAR mismatch
-(`icu4c-78.3`); no artifact exists, and the local storage read fault behind the earlier
-failures is **unresolved**. After evidence 15 the user chose "Ignore and proceed", so
-Memtest86+/alternate-host diagnosis was skipped; the proposed next step is a targeted
-store-path re-download/repair plus one build retry, and it is **not approved**. The
+(`icu4c-78.3`); the single approved repair then succeeded for that path but the one
+retry failed on a different path with three differing hashes (evidence 19). No artifact
+exists, and the local storage read fault behind the failures is **unresolved**: it is
+not one bad cached path, no hardware failure is proven, and further path-by-path repair
+is not a plan. Realistic next options are Memtest86+ with reboot approval or another
+trusted Linux builder, neither approved. The
 **XFCE on X11** desktop (§2a) is statically implemented with no GUI runtime evidence,
 and the secrets consolidation (§3) is implemented and verified locally in evidence 16.
 `SPEC.md` holds the intended target, `STATUS.md` the executed state, `README.md` the
@@ -33,20 +35,24 @@ contains no commands to apply.
 - **Secrets DONE locally** (evidence 16): one tracked `secrets/secrets.json`, one shared
   identity at `secrets/private/age-key.txt`, legacy inputs preserved ignored, old
   external paths and old ciphertext removed, values matched 4 of 4.
-- **Build FAILED before gates** (evidence 18): the final `nix build` failed importing
-  store path `…-icu4c-78.3`, whose registered/cache narHash
+- **Build FAILED, repair+retry did not unblock it** (evidence 18 and 19): the first
+  `nix build` failed importing store path `…-icu4c-78.3`, whose registered/cache narHash
   `sha256-2/DeFO9YSX7Lh5237xc9iSnBrUjANwH81j1O1Lp/5cQ=` did not match the host read
   `sha256-Ek6piEaIBxgzVAts5YsKtvFvCvArQLeL9SKDyWTKwcE=`; host-side `nix hash path`
-  confirmed the mismatch. Full-file reads on this host have repeatedly returned
-  content that does not match a registered NAR hash; the previous qcow2 stays
-  quarantined and the earlier corrected build failed on `hwdb.bin`. The evidence-15
-  recheck found those store paths match their registration, so stored content is intact
-  and the fault is at the read layer — still unexplained, not solved. No artifact,
-  symlink, sidecar, `qemu-img` result or valid replacement plan exists; `build/`
-  contains only `.build.lock`. After evidence 15 the user chose **"Ignore and
-  proceed"**, so Memtest86+ and the alternate-host comparison were skipped. The
-  proposed next step is one targeted store-path re-download/repair plus one build
-  retry; it is **not approved** and no repair or rerun has happened.
+  confirmed the mismatch. The user then approved **one** targeted repair and **one**
+  retry: `nix store repair -L …-icu4c-78.3` succeeded from the cache and that path then
+  matched `sha256-2/DeFO9YS…`, but the retry failed on
+  `…-nixos-26.11.20261122.619c39f` with registered `sha256-rIXnWimZ…`, build read
+  `sha256-jHe3Stm…` and an independent third value `sha256-3S+x9U4…`. That shows the
+  fault is not one bad cached path; it does not prove hardware failure. Full-file reads
+  on this host have repeatedly returned content that does not match a registered NAR
+  hash; the previous qcow2 stays quarantined and the earlier corrected build failed on
+  `hwdb.bin`. The evidence-15 recheck found those store paths match their registration,
+  so stored content is intact and the fault is at the read layer — still unexplained,
+  not solved. No artifact, symlink, sidecar, `qemu-img` result or valid replacement plan
+  exists; `build/` contains only `.build.lock`. No further repair or retry was run.
+  Memtest86+ (reboot approval) and an alternate trusted builder are the realistic next
+  options; neither is approved.
 - **Runtime UNAPPLIED**: no Proxmox or guest change, no boot, no T3/OpenCode
   service. The live VM is still Debian.
 - **GUI static only** (evidence 17): the XFCE module is implemented in both
@@ -329,13 +335,17 @@ Static/source (currently passing): `nix fmt --check`, `nix flake check`, `bash -
 T3 `policy check`, and the pinned OpenCode config acceptance. `terraform fmt -check
 -diff` and `validate` also pass.
 
-Artifact (failed, not reached): the image build must succeed with registered NAR hash
+Artifact (never reached): the image build must succeed with registered NAR hash
 == computed hash, two equal SHA256 reads, and a clean `qemu-img check`; the artifact
 sha256 is then recorded. Evidence 18 failed before any gate ran, importing
-`…-icu4c-78.3` with a cache/registered narHash differing from the host read, so there is
-no artifact, symlink, sidecar, `qemu-img` result or valid plan. The proposed next step —
-one targeted store-path re-download/repair plus one retry — is **not approved**. No plan
-from the quarantined artifact is valid.
+`…-icu4c-78.3` with a cache/registered narHash differing from the host read. Evidence 19
+then ran the one approved `nix store repair` for that path — it succeeded and the path
+matched `sha256-2/DeFO9YS…` — and the single retry failed on
+`…-nixos-26.11.20261122.619c39f` with three differing hashes (registered, build read and
+an independent recheck). So there is no artifact, symlink, sidecar, `qemu-img` result or
+valid plan, further path-by-path repair is not the plan, and Memtest86+ or another
+trusted builder are the realistic next options, neither approved. No plan from the
+quarantined artifact is valid.
 
 Plan: `plan -detailed-exitcode` succeeds with the replacement diff explicitly
 reviewed. The initial cutover follows the reviewed three-apply A/B/C sequence (a
@@ -383,12 +393,15 @@ Debian fallback and no preservation of the current guest.
 - Per-provider OAuth versus API-key/environment readiness.
 - Zero-touch rebuild: not yet demonstrated.
 - Host storage integrity: the local Nix store mismatch is unresolved. Evidence 18
-  failed before the gates on `…-icu4c-78.3` (registered/cache narHash ≠ host read), and
-  the earlier `hwdb.bin` failure and six differing raw SHA256 values from one frozen
+  failed before the gates on `…-icu4c-78.3` (registered/cache narHash ≠ host read);
+  evidence 19 repaired that path successfully, but the one retry failed on
+  `…-nixos-26.11.20261122.619c39f` with three differing hashes, so it is not one bad
+  cached path. The earlier `hwdb.bin` failure and six differing raw SHA256 values from
+  one frozen
   inode were never explained. Read-only diagnosis found no failing-NVMe evidence
   (healthy SMART, root ext4 zero errors, no NVMe or MCE/EDAC kernel errors this boot)
   but cannot exclude silent
-  corruption, RAM/IMC faults or unlogged ext4 damage. Memtest86+ and a comparison
-  build were skipped under the user's "Ignore and proceed"; the proposed next step is a
-  targeted store-path re-download/repair plus one retry, still unapproved. The separate
+  corruption, RAM/IMC faults or unlogged ext4 damage. No hardware failure is proven.
+  Memtest86+ (reboot approval) or another trusted builder are the realistic next
+  options; neither is approved, and no further repair or retry was run. The separate
   `sda1` `errors_count=3` `e2fsck` recommendation needs its own offline review.

@@ -27,9 +27,11 @@ Two pieces are now implemented locally, not merely specified:
 What is still missing is runtime proof: GUI session/launch/input/screenshot evidence has
 not been produced, the final image build (evidence 18) **failed before its integrity
 gates and publication**, and an unresolved local storage read fault has never been
-explained. That fault is **not solved**: the gate design is what stops a bad build, and
-the proposed next step (one targeted store-path re-download/repair plus one retry) has
-not been approved.
+explained. That fault is **not solved**: one user-approved targeted repair made the
+`icu4c-78.3` path match again, but the single retry failed on a different path with
+three differing hashes (evidence 19), so this is not one bad cached path. The realistic
+next options — Memtest86+ with reboot approval, or a build on another trusted Linux
+machine — are not approved.
 See `SPEC.md` for the target, `STATUS.md` for what is applied and blocked, and
 `docs/nixos-agent-dev-design.md` for the design. This repository cannot yet rebuild
 the intended guest from scratch, and the live VM is still Debian.
@@ -112,10 +114,12 @@ outstanding**:
   and the first-boot system generation fit. The Terraform VM disk stays 200 GiB and the
   guest grows its partition/filesystem on boot.
 - NixOS image artifact: **none**. `tools/build-agent-dev.sh` pins and records the
-  sha256 and enforces mandatory NAR/raw integrity gates; the evidence-18 build failed
-  before those gates could run (per-store-path NAR mismatch on `icu4c-78.3`), so
-  nothing was published. The previous artifact stays quarantined (see `STATUS.md`,
-  evidence 12, 15 and 18). No `latest` reference is acceptable.
+  sha256 and enforces mandatory NAR/raw integrity gates. The evidence-18 build failed
+  before those gates (per-store-path NAR mismatch on `icu4c-78.3`); the approved
+  evidence-19 `nix store repair` fixed that path and matched its registered hash, but
+  the single retry failed on `…-nixos-26.11.20261122.619c39f` with three different
+  hashes, so nothing was published. The previous artifact stays quarantined (see
+  `STATUS.md`, evidence 12, 15, 18 and 19). No `latest` reference is acceptable.
 - SSH keypair: `~/.ssh/homelab_agent_dev_ed25519` (ed25519, no passphrase),
   fingerprint `SHA256:hB1NG8KYzHDYYJn8KswI9Jcpco5qR5+TRkknYc1TQKI`.
   Only the `.pub` is read by Terraform (current) and by the NixOS configuration
@@ -236,11 +240,13 @@ verified, and no GUI runtime evidence exists.
 | `git diff --check` | clean |
 
 `tools/build-agent-dev.sh` is designed to refuse publication when a read is bad,
-so a failing build is an integrity signal, not a retry prompt. The evidence-18 build
-failed in `nix build` importing `…-icu4c-78.3`: its cache/registered narHash did not
-match the host read, so no artifact gate ever ran and `build/` holds only
-`.build.lock`. Do not upload, repair or boot the quarantined store path, and do not
-claim the artifact gate passed.
+so a failing build is an integrity signal, not a retry prompt. Evidence 18 failed in
+`nix build` importing `…-icu4c-78.3` (cache/registered narHash vs host read); evidence 19
+repaired that one path successfully, but the single retry then failed on
+`…-nixos-26.11.20261122.619c39f` with three differing hashes. No artifact gate ever ran,
+`build/` holds only `.build.lock`, and no further repair or retry is planned. Do not
+upload, repair or boot the quarantined store path, and do not claim the artifact gate
+passed.
 
 ## Fresh-start procedure (target — not yet executable end to end)
 
@@ -273,28 +279,29 @@ project is not yet rebuildable.
    `qemu-img check`). Evidence 18 **failed before the gates**: `nix build` could not
    import store path `…-icu4c-78.3`, whose cache/registered narHash
    `sha256-2/DeFO9YSX7Lh5237xc9iSnBrUjANwH81j1O1Lp/5cQ=` differed from the host read
-   `sha256-Ek6piEaIBxgzVAts5YsKtvFvCvArQLeL9SKDyWTKwcE=`, and host-side
-   `nix hash path` confirmed the mismatch. The earlier attempt failed on `hwdb.bin`;
-   full-file reads on this host have repeatedly returned bytes that do not match the
-   registered NAR hash. There is no artifact, symlink, sidecar, `qemu-img` result or
-   valid plan, and `build/` contains only `.build.lock`. No repair or rerun has
-   happened; the proposed next step is **one** approval-gated store-path
-   re-download/repair plus **one** retry, and it is not approved.
-7. **IMPLICIT BLOCKER — host storage read fault, accepted and bypassed by user
-   decision** — read-only diagnostics are complete (evidence 13–15) and found no
-   failing-NVMe evidence: SMART is healthy (`media_errors=0`, error-log entries 0,
-   spare 100%, 11% used, self-test success) and root ext4 `errors_count=0`; kernel logs
-   show no NVMe I/O, reset, timeout or MCE/EDAC errors this boot. The evidence-15
-   recheck shows the store paths match their registered NAR hashes while one frozen
-   image inode has yielded six different raw SHA256 values, so stored content is
-   intact and the **read path is still unreliable with an unexplained cause**. That
-   remains unsolved: it does not exclude RAM/IMC/PCIe or unlogged ext4 damage.
-   Memtest86+ and a comparison build on another trusted machine were the next
-   diagnosis options, and after evidence 15 the user chose **"Ignore and proceed"**:
-   neither was performed. The build was then attempted and failed at a store-path
-   import (evidence 18), which is consistent with this unresolved read fault and does
-   not identify its cause. No store deletion, `fsck` or reboot is approved or
-   performed.
+   `sha256-Ek6piEaIBxgzVAts5YsKtvFvCvArQLeL9SKDyWTKwcE=`. Evidence 19 then applied the
+   single user-approved repair and retry: `nix store repair -L …-icu4c-78.3` succeeded
+   and that path matched `sha256-2/DeFO9YS…`, but the one retry failed on
+   `…-nixos-26.11.20261122.619c39f` — registered `sha256-rIXnWimZ…`, build read
+   `sha256-jHe3Stm…`, independent recheck `sha256-3S+x9U4…`. So the fault is not one bad
+   cached path. There is no artifact, symlink, sidecar, `qemu-img` result or valid plan,
+   and `build/` contains only `.build.lock`. No further repair or retry was run, and
+   path-by-path repair is not the plan.
+7. **BLOCKER — host storage read fault, not solved** — read-only diagnostics are
+   complete (evidence 13–15) and found no failing-NVMe evidence: SMART is healthy
+   (`media_errors=0`, error-log entries 0, spare 100%, 11% used, self-test success) and
+   root ext4 `errors_count=0`; kernel logs show no NVMe I/O, reset, timeout or MCE/EDAC
+   errors this boot. The evidence-15 recheck shows the store paths match their registered
+   NAR hashes while one frozen image inode has yielded six different raw SHA256 values,
+   so stored content is intact and the **read path is still unreliable with an
+   unexplained cause**. Evidence 18–19 add a second failing path with three disagreeing
+   hashes; nothing identifies a failing component, so this does not prove hardware
+   failure and does not exclude RAM/IMC/PCIe or unlogged ext4 damage. After evidence 15
+   the user chose "Ignore and proceed" (skipping Memtest86+) and later approved exactly
+   one repair plus one retry; both are done and the build is still blocked. Realistic
+   next options, neither approved: Memtest86+ with reboot approval, or a build on another
+   trusted Linux machine. No store deletion, bulk repair, `fsck`, memtest or reboot has
+   been approved or performed.
 8. **DONE locally — secrets are the single-file implementation** (evidence 16) —
    `.sops.yaml` holds one public age recipient, the tracked ciphertext is
    `secrets/secrets.json` (flat JSON: `PROXMOX_VE_ENDPOINT`, `PROXMOX_VE_API_TOKEN`,
@@ -421,7 +428,8 @@ held `ipv4_addresses = [["127.0.0.1"], ["192.168.1.211"]]` plus
 - **Target guest unapplied; implementation source not yet committed.** The guest is
   Debian. The NixOS source on `nixos-agent-dev-wip` passes source review, but the
   implementation changes are still in the branch working tree, the final image build
-  (evidence 18) failed before its gates, and nothing target-side has booted.
+  (evidence 18) failed before its gates and the approved repair/retry (evidence 19) did
+  not unblock it, and nothing target-side has booted.
 - **GUI sandbox is mandatory, statically implemented, runtime-unproven.** `agent-dev`
   must let the agent build and drive GUI applications over SSH (launch apps, synthesize
   input, capture screenshots). `nix/modules/desktop.nix` now supplies the selected
@@ -431,7 +439,7 @@ held `ipv4_addresses = [["127.0.0.1"], ["192.168.1.211"]]` plus
   the configuration. What is missing is evidence: no session has started, no app has
   launched, no input has been synthesized and no screenshot exists. The system must not
   be called complete without it.
-- **Host storage read fault is unresolved; the build failed on it.** NAR/content
+- **Host storage read fault is unresolved; the build is blocked.** NAR/content
   mismatches were observed on unrelated store paths and the corrected clean build failed
   on `hwdb.bin`, but the evidence-15 recheck found those paths match their registered
   NAR hashes while one frozen image inode yielded six different raw SHA256 values — so
@@ -439,14 +447,19 @@ held `ipv4_addresses = [["127.0.0.1"], ["192.168.1.211"]]` plus
   Read-only diagnostics (evidence 13–15) found no failing-NVMe evidence: SMART is
   healthy, root ext4 has zero errors, and this boot has no NVMe I/O, reset, timeout or
   MCE/EDAC errors; RAM/IMC/PCIe faults or unlogged ext4 damage are not excluded. After
-  evidence 15 the user said **"Ignore and proceed"**, so Memtest86+ and the
-  alternate-build-host comparison were skipped and the build was attempted anyway. It
-  failed before the artifact gates importing `…-icu4c-78.3` (registered/cache narHash
-  `sha256-2/DeFO9YS…` vs host read `sha256-Ek6piEa…`), which is consistent with the same
-  unexplained read fault but proves nothing about its cause. Do not trust a single
-  large-file hash from this host (the `21d2bc44` sidecar is invalid), do not delete or
-  repair the store without approval, and note that concurrent builds and `qemu-img` are
-  not established causes — the disposable-copy test excluded the latter.
+  evidence 15 the user said **"Ignore and proceed"**, skipping Memtest86+ and the
+  alternate-host build, and the build was attempted. It failed importing
+  `…-icu4c-78.3` (registered/cache `sha256-2/DeFO9YS…` vs host read
+  `sha256-Ek6piEa…`). The user then approved **one** targeted repair and **one** retry:
+  `nix store repair -L …-icu4c-78.3` succeeded and that path matched again, but the
+  retry failed on `…-nixos-26.11.20261122.619c39f` with registered
+  `sha256-rIXnWimZ…`, build read `sha256-jHe3Stm…` and an independent third value
+  `sha256-3S+x9U4…`. That rules out "one bad cached path"; it does not prove a hardware
+  failure. No further repair or retry was run. Realistic next options, neither approved:
+  Memtest86+ with reboot approval, or a build on another trusted Linux machine. Do not
+  trust a single large-file hash from this host (the `21d2bc44` sidecar is invalid), do
+  not delete or repair the store without approval, and note that concurrent builds and
+  `qemu-img` are not established causes — the disposable-copy test excluded the latter.
 - **`sda1` is a separate storage follow-up.** The ST2000DM008 media/downloads HDD has
   ext4 `errors_count=3` and a kernel `e2fsck` recommendation; it is not the build
   disk. Review it unmounted/offline as its own task; no `fsck`, repair or unmount has

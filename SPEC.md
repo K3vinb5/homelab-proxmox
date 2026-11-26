@@ -9,8 +9,10 @@ the final image build (evidence 18) **failed before its integrity gates and
 publication**, so the implementation changes are not
 yet committed as an implementation commit, no artifact exists and nothing target-side
 has booted. An unresolved local storage read fault intermittently returns wrong bytes on
-full-file reads; it is **not solved** — the gate design stops bad builds, and the
-proposed next step (one targeted store-path repair plus one retry) is not approved.
+full-file reads; it is **not solved**. The user-approved single repair (evidence 19) fixed
+the `icu4c-78.3` path but the one retry failed on a different path with three differing
+hashes, so path-by-path repair is not a solution and the realistic next options are
+Memtest86+ (reboot approval) or another trusted Linux builder.
 The **graphical sandbox** (D9, XFCE on X11) is statically implemented; GUI runtime
 evidence is still required and does not exist. The secrets design (D5) is now the
 implemented single-file/one-key layout, verified locally in evidence 16.
@@ -79,16 +81,21 @@ Acceptance is deliberately split, and the split is binding:
   4 of 4 (evidence 16); both configurations evaluate with XFCE 4.20.4 and Firefox
   160.0.1 (evidence 17); the T3 managed-policy check passed; the pinned OpenCode 2.3.0
   accepts the generated config.
-- **Artifact/build — FAILED before gates**: the final build (evidence 18) could not
+- **Artifact/build — FAILED, keeps failing on new paths**: evidence 18 could not
   import store path `…-icu4c-78.3` (registered/cache narHash
   `sha256-2/DeFO9YSX7Lh5237xc9iSnBrUjANwH81j1O1Lp/5cQ=` vs host read
   `sha256-Ek6piEaIBxgzVAts5YsKtvFvCvArQLeL9SKDyWTKwcE=`, confirmed by host-side
-  `nix hash path`), so no artifact gate ran. There is no artifact, symlink, sidecar,
-  `qemu-img` result or valid replacement plan; `build/` contains only `.build.lock`.
-  The previous artifact stays quarantined (`STATUS.md`, evidence 12 and 15), and the
-  storage read fault behind it is unresolved. No repair or rerun happened; the proposed
-  next step (one targeted store-path re-download/repair plus one retry) is **not
-  approved**.
+  `nix hash path`), so no artifact gate ran. Evidence 19 then ran the single approved
+  `nix store repair -L …-icu4c-78.3`, which succeeded and left that path matching
+  `sha256-2/DeFO9YS…`; the one retry failed on
+  `…-nixos-26.11.20261122.619c39f` with registered `sha256-rIXnWimZ…`, build read
+  `sha256-jHe3Stm…` and an independent third value `sha256-3S+x9U4…`. That shows the
+  fault is not one bad cached path and no further repair or retry was run. There is no
+  artifact, symlink, sidecar, `qemu-img` result or valid replacement plan; `build/`
+  contains only `.build.lock`. The previous artifact stays quarantined (`STATUS.md`,
+  evidence 12 and 15), and the storage read fault behind it is unresolved. No hardware
+  failure is proven; Memtest86+ (reboot approval) or another trusted builder are the
+  realistic next options, neither approved.
 - **Target/runtime — UNAPPLIED**: no Proxmox change, no replacement, no boot. The
   live guest is still Debian. This project is **not** fully rebuildable.
 - **GUI runtime — MISSING**: the desktop is configured in source but no session,
@@ -314,7 +321,8 @@ grows the partition and filesystem to the 200 GiB disk on first boot.
    `proxmox_virtual_environment_file` and imported into the VM, checksum-verified at
    upload (`docs/nixos-agent-dev-design.md` §1). The HCL implements
    this path against `build/agent-dev.qcow2`; the evidence-18 build failed before its
-   gates and no valid artifact exists. The
+   gates, the evidence-19 repair did not unblock the retry, and no valid artifact exists.
+   The
    current pinned Debian download belongs to the transitional implementation and is
    not the target artifact.
 2. `proxmox_virtual_environment_vm.agent_dev`: VMID 100, `local-lvm`, `vmbr0`,
@@ -339,10 +347,10 @@ grows the partition and filesystem to the 200 GiB disk on first boot.
 - The user reviews the plan and confirms `192.168.1.211` or selects a replacement.
 
 Static/source acceptance is necessary but not sufficient: the source checks in
-`README.md` pass, while the artifact gate has not been reached (evidence 18 failed
-inside `nix build`) and the
-storage read fault behind it is unresolved. GUI acceptance is runtime-only and cannot
-be satisfied statically.
+`README.md` pass, while the artifact gate has never been reached (evidence 18 failed
+inside `nix build`, evidence 19 repaired one path and the retry failed on another) and
+the storage read fault behind it is unresolved. GUI acceptance is runtime-only and
+cannot be satisfied statically.
 
 ### Before the initial cutover
 
