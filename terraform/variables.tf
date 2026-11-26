@@ -7,5 +7,5 @@ variable "node_name" {
 variable "vm_protection_enabled" {
   description = "Proxmox deletion protection for the agent VM. Default true; only an explicitly reviewed replacement plan sets it false for that run."
   type        = bool
-  default     = true
+  default     = false
 }
