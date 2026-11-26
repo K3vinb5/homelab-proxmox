@@ -1,0 +1,20 @@
+[Unit]
+Description=T3 Code headless server (loopback only)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=agent
+Group=agent
+WorkingDirectory=/home/agent
+Environment=HOME=/home/agent
+Environment=T3CODE_HOME=/home/agent/.t3
+Environment=OPENCODE_CONFIG=/etc/opencode/opencode.json
+ExecStart=/usr/local/bin/t3 serve --host 127.0.0.1 --port 3773 --base-dir /home/agent/.t3
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

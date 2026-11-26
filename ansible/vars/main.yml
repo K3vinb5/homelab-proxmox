@@ -1,0 +1,41 @@
+---
+# Pins and package sets for the Debian 13 (trixie) guest. Verified against
+# snapshot.debian.org before use; see ansible/files/debian.sources.
+debian_snapshot_timestamp: "20261124T000000Z"
+debian_snapshot_uri: "https://snapshot.debian.org/archive/debian/{{ debian_snapshot_timestamp }}/"
+debian_security_snapshot_uri: "https://snapshot.debian.org/archive/debian-security/{{ debian_snapshot_timestamp }}/"
+
+agent_dev_packages:
+  - xfce4
+  - xfce4-terminal
+  - lightdm
+  - lightdm-gtk-greeter
+  - xserver-xorg
+  - xdotool
+  - maim
+  - xclip
+  - firefox-esr
+  - dbus-x11
+  - git
+  - curl
+  - jq
+  - rsync
+  - build-essential
+  - python3-venv
+  - qemu-guest-agent
+  - ca-certificates
+
+opencode_version: "2.4.1"
+opencode_archive: "cli-linux-x64-{{ opencode_version }}.tgz"
+opencode_url: "https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-{{ opencode_version }}.tgz"
+# SHA512 of the pinned tarball (base64 from the registry, hex for get_url).
+opencode_sha512_b64: "FYQAnneVlLmqy862674vvRVkj8yHuZAFHJGV3UCGQxo8aKG58IHPKrspbxruVajnIEpb0t8PeO63H/oW4vJG5A=="
+opencode_sha512_hex: "1584009e779594b9aacbceb6ebbe2fbd15648fcc87b990051c9195dd4086431a3c68a1b9f081cf2abb296f1aee55a8e7204a5bd2df0f78eeb71ffa16e2f246e4"
+
+t3_version: "0.1.12"
+t3_archive: "t3-{{ t3_version }}-linux-x64.tar.gz"
+t3_url: "https://github.com/pingdotgg/t3code/releases/download/v{{ t3_version }}/t3-{{ t3_version }}-linux-x64.tar.gz"
+t3_sha256: "9ba3db46e3554fb9970fd5ede9e823c2f6d6f6763f40340bd4c8ef6b09501c54"
+
+opencode_install_dir: "/opt/opencode-{{ opencode_version }}"
+t3_install_dir: "/opt/t3-{{ t3_version }}-linux-x64"

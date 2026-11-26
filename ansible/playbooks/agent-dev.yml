@@ -1,0 +1,273 @@
+---
+# Converge the agent-dev Debian 13 guest: pinned Debian archive, XFCE + LightDM
+# autologin desktop, OpenCode/T3 pinned binaries, and the single runtime credential
+# delivered from SOPS. Terraform creates the VM and attaches the NoCloud seed first;
+# this playbook never provisions infrastructure.
+- name: Configure agent-dev
+  hosts: agent-dev
+  become: true
+  gather_facts: true
+  vars_files:
+    - ../vars/main.yml
+
+  tasks:
+    - name: Require Debian 13 (trixie)
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == "Debian"
+          - ansible_distribution_major_version == "13"
+        fail_msg: >-
+          agent-dev must be Debian 13 (trixie), got
+          {{ ansible_distribution }} {{ ansible_distribution_version }}.
+        quiet: true
+
+    - name: Remove the default non-deb822 sources list
+      ansible.builtin.file:
+        path: /etc/apt/sources.list
+        state: absent
+
+    - name: Disable backports source files if present
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/apt/sources.list.d/backports.sources
+        - /etc/apt/sources.list.d/trixie-backports.sources
+
+    - name: Install the pinned snapshot deb822 sources
+      ansible.builtin.template:
+        src: ../templates/debian.sources.j2
+        dest: /etc/apt/sources.list.d/debian.sources
+        owner: root
+        group: root
+        mode: "0644"
+      register: debian_sources
+
+    - name: Install the apt policy required by snapshot.debian.org
+      ansible.builtin.copy:
+        src: ../files/apt-snapshot.conf
+        dest: /etc/apt/apt.conf.d/99snapshot
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Refresh the pinned package index
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 0
+      when: debian_sources is changed
+
+    - name: Install desktop, tooling and guest-agent packages
+      ansible.builtin.apt:
+        name: "{{ agent_dev_packages }}"
+        state: present
+      register: package_install
+      until: package_install is succeeded
+      retries: 3
+      delay: 10
+
+    - name: Ensure the LightDM drop-in directory exists
+      ansible.builtin.file:
+        path: /etc/lightdm/lightdm.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Configure LightDM autologin for agent
+      ansible.builtin.copy:
+        src: ../files/50-agent.conf
+        dest: /etc/lightdm/lightdm.conf.d/50-agent.conf
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Select graphical.target through the standard default.target symlink
+      ansible.builtin.file:
+        src: /lib/systemd/system/graphical.target
+        dest: /etc/systemd/system/default.target
+        state: link
+        force: true
+
+    - name: Enable and start LightDM
+      ansible.builtin.systemd:
+        name: lightdm
+        enabled: true
+        state: started
+
+    - name: Start qemu-guest-agent (static unit, never enabled here)
+      ansible.builtin.systemd:
+        name: qemu-guest-agent
+        state: started
+
+    - name: Ensure the system OpenCode config directory exists
+      ansible.builtin.file:
+        path: /etc/opencode
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the system OpenCode config
+      ansible.builtin.copy:
+        src: ../files/opencode.json
+        dest: /etc/opencode/opencode.json
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart t3code
+
+    - name: Ensure the system T3 policy directory exists
+      ansible.builtin.file:
+        path: /etc/t3code
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the managed T3 policy
+      ansible.builtin.copy:
+        src: ../files/t3code-policy.json
+        dest: /etc/t3code/policy.json
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart t3code
+
+    - name: Download the pinned OpenCode archive
+      ansible.builtin.get_url:
+        url: "{{ opencode_url }}"
+        dest: "/var/tmp/{{ opencode_archive }}"
+        owner: root
+        group: root
+        mode: "0644"
+        force: false
+
+    - name: Verify the pinned OpenCode archive hash
+      ansible.builtin.command:
+        argv:
+          - sha512sum
+          - "/var/tmp/{{ opencode_archive }}"
+      register: opencode_hash
+      changed_when: false
+      failed_when: opencode_hash.stdout.split()[0] != opencode_sha512_hex
+
+    - name: Install the pinned OpenCode tree
+      ansible.builtin.unarchive:
+        src: "/var/tmp/{{ opencode_archive }}"
+        dest: "{{ opencode_install_dir }}"
+        remote_src: true
+        extra_opts:
+          - --strip-components=1
+        creates: "{{ opencode_install_dir }}/bin/opencode"
+      notify: Restart t3code
+
+    - name: Link the pinned OpenCode binary into PATH
+      ansible.builtin.file:
+        src: "{{ opencode_install_dir }}/bin/opencode"
+        dest: /usr/local/bin/opencode
+        state: link
+        force: true
+      notify: Restart t3code
+
+    - name: Download the pinned T3 archive
+      ansible.builtin.get_url:
+        url: "{{ t3_url }}"
+        dest: "/var/tmp/{{ t3_archive }}"
+        owner: root
+        group: root
+        mode: "0644"
+        force: false
+
+    - name: Verify the pinned T3 archive hash
+      ansible.builtin.command:
+        argv:
+          - sha256sum
+          - "/var/tmp/{{ t3_archive }}"
+      register: t3_hash
+      changed_when: false
+      failed_when: t3_hash.stdout.split()[0] != t3_sha256
+
+    - name: Install the pinned T3 tree
+      ansible.builtin.unarchive:
+        src: "/var/tmp/{{ t3_archive }}"
+        dest: /opt
+        remote_src: true
+        creates: "{{ t3_install_dir }}/t3"
+      notify: Restart t3code
+
+    - name: Link the pinned T3 binary into PATH
+      ansible.builtin.file:
+        src: "{{ t3_install_dir }}/t3"
+        dest: /usr/local/bin/t3
+        state: link
+        force: true
+      notify: Restart t3code
+
+    - name: Ensure the agent T3 home exists
+      ansible.builtin.file:
+        path: /home/agent/.t3
+        state: directory
+        owner: agent
+        group: agent
+        mode: "0755"
+
+    - name: Load SOPS secrets (never logged)
+      ansible.builtin.set_fact:
+        agent_dev_secrets: >-
+          {{ lookup('community.sops.sops', sops_file,
+             input_type='json', output_type='json') | from_json }}
+      vars:
+        sops_file: "{{ playbook_dir }}/../../secrets/secrets.json"
+      no_log: true
+
+    - name: Require a non-empty Neuralwatt key
+      ansible.builtin.assert:
+        that:
+          - agent_dev_secrets.NEURALWATT_API_KEY | default('') | length > 0
+        fail_msg: NEURALWATT_API_KEY is missing or empty in secrets/secrets.json
+        quiet: true
+      no_log: true
+
+    - name: Ensure the agent OpenCode config directory exists
+      ansible.builtin.file:
+        path: /home/agent/.config/opencode
+        state: directory
+        owner: agent
+        group: agent
+        mode: "0700"
+
+    - name: Install the Neuralwatt provider credential file
+      ansible.builtin.copy:
+        dest: /home/agent/.config/opencode/neuralwatt.key
+        content: "{{ agent_dev_secrets.NEURALWATT_API_KEY }}"
+        owner: agent
+        group: agent
+        mode: "0600"
+      no_log: true
+      notify: Restart t3code
+
+    - name: Install the t3code systemd unit
+      ansible.builtin.copy:
+        src: ../files/t3code.service
+        dest: /etc/systemd/system/t3code.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart t3code
+
+    - name: Flush pending restarts before enabling the service
+      ansible.builtin.meta: flush_handlers
+
+    - name: Enable and start t3code
+      ansible.builtin.systemd:
+        name: t3code
+        enabled: true
+        state: started
+
+  handlers:
+    - name: Restart t3code
+      ansible.builtin.systemd:
+        name: t3code
+        state: restarted
+        daemon_reload: true

@@ -1,0 +1,20 @@
+[project]
+name = "homelab-proxmox-ansible"
+version = "0.0.0"
+description = "Locked Ansible controller for the agent-dev Debian 13 guest"
+requires-python = ">=3.12,<3.15"
+dependencies = [
+  "ansible-core==2.21.6",
+  "pycdlib==1.22.0",
+]
+
+[dependency-groups]
+dev = [
+  "ansible-lint==26.11.1",
+  "shellcheck-py==0.11.0.1",
+  "yamllint==1.38.0",
+]
+
+[tool.uv]
+# This project produces tooling, not an installable Python package.
+package = false

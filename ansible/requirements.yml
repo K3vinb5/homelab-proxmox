@@ -1,0 +1,6 @@
+---
+# Only the SOPS lookup used to deliver the single runtime credential.
+# Installed into the Git-ignored controller tree by tools/bootstrap-tools.sh.
+collections:
+  - name: community.sops
+    version: "2.5.1"

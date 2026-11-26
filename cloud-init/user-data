@@ -1,0 +1,28 @@
+#cloud-config
+# First-boot bootstrap only. Everything else is owned by ansible/playbooks/agent-dev.yml.
+# The SSH public key placeholder below is replaced from inventory/agent-dev.pub by
+# tools/make-cloud-init-seed.py at seed generation time; never store a copy here.
+users:
+  - name: agent
+    gecos: agent
+    shell: /bin/bash
+    groups:
+      - sudo
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: true
+    ssh_authorized_keys:
+      - __SSH_PUBLIC_KEY__
+
+ssh_pwauth: false
+disable_root: true
+package_update: true
+package_upgrade: false
+
+packages:
+  - python3
+  - sudo
+  - qemu-guest-agent
+
+runcmd:
+  # qemu-guest-agent ships a static unit; start it, never enable it.
+  - systemctl start qemu-guest-agent

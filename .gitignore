@@ -24,16 +24,25 @@ override.tf.json
 *_override.tf
 *_override.tf.json
 
-# Broad env-file ignore. The two SOPS ciphertext files are the only allowed exceptions.
+# Broad env-file ignore. Plaintext env files never enter Git; the committed SOPS
+# ciphertext is JSON (secrets/secrets.json) and is not matched by this rule.
 *.env
 !*.env.example
-!secrets/terraform.env
-!secrets/agent-dev.yaml
 
-# Nix build outputs, GC roots and the convenience image symlink
+# Build outputs: cloud-init seed ISO, checksums, and the Nix-era GC roots
 build/
 result
 result-*
+
+# Controller tool tree: uv cache/venv, pinned SOPS, Ansible collections, downloads
+.tools/
+ansible/.venv/
+
+# Ansible and Python working state
+*.retry
+.ansible/
+__pycache__/
+*.pyc
 
 # Local private inputs stay inside the repo for backup, but never enter Git.
 secrets/private/

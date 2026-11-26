@@ -1,0 +1,73 @@
+---
+# Later GUI smoke test: launch a terminal on the LightDM-autologin XFCE session,
+# observe it with xdotool, and capture a maim screenshot back to build/.
+# Not run during static implementation; execute only after the guest is converged:
+#   ANSIBLE_PLAYBOOK=ansible/playbooks/verify-gui.yml tools/ansible.sh
+- name: Verify the XFCE desktop can launch and screenshot a terminal
+  hosts: agent-dev
+  become: true
+  gather_facts: true
+
+  vars:
+    gui_title: agent-dev-verify
+    gui_screenshot: /tmp/agent-dev-gui.png
+
+  tasks:
+    - name: Launch an XFCE terminal on the autologin session
+      ansible.builtin.command:
+        argv:
+          - xfce4-terminal
+          - --disable-server
+          - --title
+          - "{{ gui_title }}"
+          - --command
+          - "bash -lc 'echo AGENT_DEV_GUI_OK; sleep 60'"
+      become_user: agent
+      become: true
+      environment:
+        DISPLAY: ":0"
+      changed_when: false
+
+    - name: Give the window time to map
+      ansible.builtin.command:
+        argv:
+          - sleep
+          - "3"
+      changed_when: false
+
+    - name: Observe the terminal window with xdotool
+      ansible.builtin.command:
+        argv:
+          - xdotool
+          - search
+          - --name
+          - "{{ gui_title }}"
+      become_user: agent
+      become: true
+      environment:
+        DISPLAY: ":0"
+      register: window_search
+      changed_when: false
+      failed_when: window_search.stdout_lines | length == 0
+
+    - name: Report the observed window id
+      ansible.builtin.debug:
+        msg: "window ids: {{ window_search.stdout_lines }}"
+
+    - name: Capture a screenshot with maim
+      ansible.builtin.command:
+        argv:
+          - maim
+          - "{{ gui_screenshot }}"
+      become_user: agent
+      become: true
+      environment:
+        DISPLAY: ":0"
+      changed_when: false
+
+    - name: Fetch the screenshot back to the controller
+      ansible.builtin.fetch:
+        src: "{{ gui_screenshot }}"
+        dest: "{{ playbook_dir }}/../../build/agent-dev-gui.png"
+        flat: true
+        mode: "0644"
