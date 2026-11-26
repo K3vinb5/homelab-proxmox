@@ -1,6 +1,6 @@
 # STATUS
 
-Last executed: 2026-11-26 (evidence 20–29). Branch `ansible-agent-dev`.
+Last executed: 2026-11-26 (evidence 20–34). Branch `ansible-agent-dev`.
 Machine: desktop → Proxmox VE 9.2.41 `pve` at `https://192.168.1.210:8006/`.
 
 Current target: one Debian 13 `agent-dev` guest managed by Terraform for infrastructure,
@@ -8,12 +8,16 @@ an API-only NoCloud seed for first boot, and Ansible for packages, files and ser
 OpenCode `2.4.1` and T3 `0.1.12` are required default tools; XFCE on X11 is the mandatory
 graphical sandbox; SOPS + age is the single secret source.
 
-**The current in-place VM is deployed and live-verified.** Standard kernel only, XFCE/X11
+**The current guest is healthy and live-verified.** Standard kernel only, XFCE/X11
 with observed input and a real screenshot, T3 and OpenCode running, provider request
-answered, SSH key-only with no root login, idempotent Ansible, zero failed units, clean
-Terraform plan. **Full rebuildability is NOT proven:** no from-scratch replacement has
-been executed. That remains a separately approved three-apply protected replacement, and
-the destroy/rebuild acceptance gate is still open.
+answered, SSH key-only with no root login, idempotent Ansible, zero failed units, and a
+clean Terraform plan. A guarded from-scratch replacement was executed once (evidence
+30–34): three applies succeeded and the rebuilt guest passed full Ansible, verification,
+GUI, provider and cold-boot checks **after one hard reset**. The very first boot did not
+reach cloud-init/SSH on its own, so **zero-touch rebuild acceptance remains open**.
+That intermittent first-boot stall is not fixed; the user stopped further rebuild
+testing. Full rebuildability is therefore functionally demonstrated but not yet
+zero-touch.
 
 ## 2026-11-26 — Static implementation checks pass (evidence 20)
 
@@ -109,31 +113,110 @@ run was `changed=0` with no restart, and a fresh session has no light-locker pro
 Screenshot `29-xfce-unlocked.png` proves the real desktop and input again. No 10-minute
 idle soak was run; that limitation remains.
 
-## Current full verification (evidence 25–29)
+## 2026-11-26 — Guarded from-scratch replacement (evidence 30)
+
+Baseline `tools/terraform plan -detailed-exitcode -input=false` exited 0 (no changes).
+The replacement used the three local guard commits:
+
+- Phase A, commit `100678d` "Prepare agent-dev replacement": `vm_protection_enabled`
+  default `true` → `false`, `prevent_destroy` left `true`. Saved plan and apply:
+  `0 to add, 1 to change, 0 to destroy`, VM protection only.
+- Phase B, commit `c648fd1` "Allow reviewed agent-dev replacement": `prevent_destroy`
+  `true` → `false`. Plan built with the exact
+  `-replace=proxmox_virtual_environment_vm.agent_dev`; summary `1 to add, 0 to change,
+  1 to destroy`, only VM 100, image and seed no-ops. Apply: `1 added, 0 changed,
+  1 destroyed`. The old disk was destroyed and recreated.
+- Phase C, commit `a82f626` "Restore agent-dev deletion guards": both restored to
+  `true`. Apply: `0 to add, 1 to change, 0 to destroy`. Final plan exited 0
+  (no changes), live/state protection `true`, and a non-executing
+  `tools/terraform plan -destroy` was rejected by `prevent_destroy`.
+
+Fresh-boot result: `tools/provision-agent-dev.sh --replace-host-key` failed after the
+900 s SSH wait. VM 100 was running, `ide3` was the only seed device (`ide2` absent),
+ICMP to `192.168.1.211` worked and NIC counters moved, but TCP/22 was refused,
+`qemu-guest-agent` was not running, and cloud-init never reached `done`. The VGA
+console appeared frozen at ~3.6 s. This is the first-boot stall, not a Terraform
+replacement failure.
+
+## 2026-11-26 — One diagnostic hard reset (evidence 31)
+
+No config, Terraform, GRUB or serial-device change was made. ACPI shutdown timed out
+(stalled userspace); one `POST /nodes/pve/qemu/100/status/reset` at 04:39:24Z was
+issued. Boot -1's journal showed early parallel services starting and journald
+stopping at ~04:16:38 while the kernel still answered ICMP; boot 0 came up healthy,
+SSH active at ~2.96 s and cloud-init `done` at 32.662 s. The apparent VGA freeze was
+partly console routing to a non-existent `ttyS0` (getty/AppArmor output hidden), but
+boot -1 was genuinely stalled. No deterministic configuration error was proven. An
+`aio = "native"` candidate was recorded but **not applied**.
+
+## 2026-11-26 — Post-reset fresh acceptance (evidence 32)
+
+This run is **not** a zero-touch rebuild: the hard reset above was required first.
+
+- `tools/provision-agent-dev.sh`: exit 0; cloud-init `done`, schema valid,
+  `qemu-guest-agent: active`.
+- First Ansible run: `ok=54 changed=33 unreachable=0 failed=0`; one expected
+  package-triggered kernel reboot to `6.12.118+deb13-amd64`.
+- Second Ansible run: `ok=46 changed=0 unreachable=0 failed=0`; same `boot_id`, no
+  second reboot.
+- `verify.yml`: exit 0, `ok=19 changed=0 failed=0`; standard kernel only, key-only
+  SSH, LightDM/T3/guest agent active, T3 loopback `127.0.0.1:3773`, zero failed
+  units, `ide3` only, protection `1`.
+- `verify-gui.yml`: exit 0, `ok=31 changed=3 failed=0`. Real 1280x800 screenshot
+  `32-xfce-rebuilt.png` shows the XFCE desktop, `HOMELAB_GUI_PROOF` and typed
+  `GUI_INPUT_OK`; the window disappeared after `exit`.
+- OpenCode provider request: bounded `timeout 180`, exact `PROVIDER_OK`.
+- Final `tools/terraform plan -detailed-exitcode -input=false`: exit 0 (no changes);
+  state and live protection `true`.
+
+## 2026-11-26 — Host diagnostics during the stall (evidence 33)
+
+Read-only Proxmox API and host logs from the stall window showed no host-side storage
+fault: the earlier boot sequence completed, `qmcreate`/`resize`/`qmstart` all
+returned `TASK OK`, and the 04:19–04:38 stall interval had host iowait ~0 and loadavg
+0. No NVMe/blk/dm/LVM/ext4 error, hung task or Oops appeared. `local-lvm` was active
+(8.29 GB used of 1.88 TB) and NVMe SMART reported `PASSED` (2% used). QEMU guest-agent
+pings timed out and the process PID was unchanged after the reset. The evidence points
+to a guest-side early-userspace/I-O stall, not host storage failure; no AIO change is
+justified by this data.
+
+## 2026-11-26 — Cold-boot check (evidence 34)
+
+Three ACPI shutdown → cold start cycles, never a reset: SSH ready at 12253, 12190 and
+12365 ms; cloud-init `done` at 12719, 12658 and 12803 ms; a new `boot_id` each time,
+standard kernel only, zero failed units. Recurrence: none. This does **not** resolve or
+excuse the first-boot failure, and the user stopped further rebuild testing.
+
+## Current full verification (evidence 25–34)
 
 Standard kernel only; XFCE/X11 active; no locker process; T3 `0.1.12` on loopback `3773`;
 OpenCode `2.4.1` with a provider request returning exact `PROVIDER_OK`; SSH key-only with
 no root login; `qemu-guest-agent` active; zero failed units; Terraform plan no changes;
-secret scans 0 hits. These corrections were not yet committed at the time of this docs
-edit.
+protection `true`; secret scans 0 hits. The rebuilt guest passed these checks after one
+hard reset (32), and 3/3 later cold boots passed (34). The current functional system is
+healthy; zero-touch rebuild acceptance remains open because the first boot needed that
+reset.
 
 ## Verification status
 
 | Item | Implemented | Verified |
 | --- | --- | --- |
-| Terraform image/seed/VM/guards | Yes | Applied in place (22); plan exit 0 (24); no rebuild |
-| NoCloud seed (pycdlib, CIDATA) | Yes | Built, reopened and consumed on boot (22) |
-| Ansible Debian snapshot, kernel, XFCE, LightDM, OpenCode, T3 | Yes | Converged twice, `changed=0` (23–29) |
-| Unified deploy and readiness scripts | Yes | Readiness path used; replace workflow untested |
+| Terraform image/seed/VM/guards | Yes | Applied in place (22); plan exit 0 (24); guarded replacement once with guards restored (30) |
+| NoCloud seed (pycdlib, CIDATA) | Yes | Built, reopened and consumed on boot (22); `ide3` only on fresh VM (30) |
+| Ansible Debian snapshot, kernel, XFCE, LightDM, OpenCode, T3 | Yes | Converged twice, `changed=0` (23–29); fresh `ok=54 changed=33` then `ok=46 changed=0` (32) |
+| Unified deploy and readiness scripts | Yes | Readiness path used; wrapper unchanged and still refuses destructive plans |
 | Secrets layout, controller lookup, key handling | Yes | `sops filestatus`, key match, secret scans 0 hits |
-| cloud-init schema/status on a booted guest | Yes | done + valid (22) |
-| qemu-guest-agent active | Yes | Active (22) |
-| Ansible first run and second `changed=0` | Yes | `ok=33 changed=12`, then `changed=0` (23); `changed=0` (28) |
-| XFCE session, input effect, non-blank screenshot | Yes | Real screenshots 28/29, window-gone proof |
-| T3 loopback listener and policy | Yes | `3773` loopback active (23) |
-| OpenCode provider-authenticated request | Yes | Exact `PROVIDER_OK` (26) |
-| Zero failed services | Yes | 0 failed units (25, 28) |
-| Destroy/rebuild drill | Procedure documented | Not performed |
+| cloud-init schema/status on a booted guest | Yes | done + valid (22, 32) |
+| qemu-guest-agent active | Yes | Active (22, 32) |
+| Ansible first run and second `changed=0` | Yes | `ok=33 changed=12` then `changed=0` (23); `ok=54 changed=33` then `ok=46 changed=0` (32) |
+| XFCE session, input effect, non-blank screenshot | Yes | Real screenshots 28, 29 and `32-xfce-rebuilt.png`; window-gone proof |
+| T3 loopback listener and policy | Yes | `127.0.0.1:3773` active (23, 32) |
+| OpenCode provider-authenticated request | Yes | Exact `PROVIDER_OK` (26, 32); bounded 180 s |
+| Zero failed services | Yes | 0 failed units (25, 28, 32, 34) |
+| Three guarded replacement applies | Yes | Unprotect 0/1/0, replace 1/0/1, reprotect 0/1/0; final plan 0, protection true, destroy plan rejected (30) |
+| Zero-touch first boot | Implemented | **Not achieved**: one hard reset required before cloud-init/SSH (30–31) |
+| Cold boots on the rebuilt guest | Yes | 3/3 passed, SSH ~12.2–12.4 s, cloud-init ~12.7–12.8 s (34) |
+| Destroy/rebuild drill | Executed once | Full checks passed post-reset (30–32); repeat testing stopped by user |
 
 ## History — NixOS route abandoned before deployment (evidence 12–19)
 
@@ -147,18 +230,26 @@ not part of the current Ansible design.
 ## Guards and state
 
 - Proxmox deletion protection defaults to true; Terraform keeps
-  `prevent_destroy = true`.
+  `prevent_destroy = true`. After the replacement drill, the final plan was exit 0,
+  live/state protection was `true`, and a `plan -destroy` was rejected (evidence 30).
 - `tools/deploy-agent-dev.sh` refuses any plan containing deletes or replacements and
-  never passes `-replace`; destructive replacement is a separate reviewed workflow.
+  never passes `-replace`; the destructive three-apply replacement remains a separate,
+  manually reviewed workflow.
+- The legacy cloud-init `ignore_changes` exception is retained. On the rebuilt VM only
+  `ide3` exists (`ide2` absent), so the exception is inert there (evidence 30).
 - State: `terraform/terraform.tfstate` plus backup, mode 0600, Git-ignored. Local backend,
   no locking; concurrent applies are unsafe.
 - `secrets/private/` is Git-ignored and is the only copy of the age identity and active
   SSH private key. The user backs it up separately.
+- Guard commits: `100678d` (unprotect), `c648fd1` (allow replacement), `a82f626`
+  (reprotect). Final tree matches `173834d`; local HEAD is `ansible-agent-dev`.
 
 ## Open follow-ups
 
-- Execute the explicit destroy/rebuild drill through the separately approved three-apply
-  protected replacement; full rebuildability is unproven until then.
+- Eliminate or explain the intermittent fresh-first-boot stall (evidence 31), then repeat
+  a genuinely zero-touch rebuild acceptance. A hard reset was required once; full
+  rebuildability is functionally shown but not zero-touch. The user stopped further
+  rebuild testing.
 - Test T3 desktop pairing. No pairing token has been minted.
 - Run a real idle soak if screen-lock behaviour under long idling must be proven; none was
   run.
@@ -195,3 +286,16 @@ not part of the current Ansible design.
   screenshot with `HOMELAB_GUI_PROOF`/`GUI_INPUT_OK`, input and window-gone proof.
 - `29-unlocked-session.log`, `29-xfce-unlocked.png` — light-locker mask, no locker process,
   real desktop screenshot.
+- `30-from-scratch-rebuild.log`, `30-agent-dev-replacement-plan.txt`,
+  `30-boot-stall-console.png` — baseline plan, three guarded applies (0/1/0, 1/0/1, 0/1/0),
+  final plan 0, protection true, destroy plan rejected; first boot stalled, `ide3` only.
+- `31-transient-boot-debug.log`, `31-00-vga-stalled-boot-minus1.png`,
+  `31-01-after-reset-login-t36s.png`, `31-02-final-login.png` — one diagnostic reset,
+  boot -1 journal ends at ~04:16:38 while ICMP still answered, boot 0 healthy.
+- `32-fresh-acceptance.log`, `32-xfce-rebuilt.png` — post-reset readiness; Ansible
+  `ok=54 changed=33` then `ok=46 changed=0`; verify `ok=19 changed=0 failed=0`;
+  GUI `ok=31 changed=3 failed=0`; exact `PROVIDER_OK`; final plan 0, protection true.
+- `33-proxmox-stall-logs.log` — read-only host/API diagnostics: idle host during the
+  stall, no storage fault, NVMe SMART PASSED, no AIO change justified.
+- `34-cold-boots.log` — 3/3 cold boots passed, SSH ~12.2–12.4 s, cloud-init
+  ~12.7–12.8 s, new boot IDs, zero failed units.

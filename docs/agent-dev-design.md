@@ -1,11 +1,12 @@
 # agent-dev design: Debian 13 + Ansible
 
-Status: selected design, implemented and live-verified in place on branch
-`ansible-agent-dev`. The current `agent-dev` VM runs the standard kernel only, XFCE/X11
-with observed input and a real screenshot, T3 and OpenCode, a working provider request and
-key-only SSH with no root login. A from-scratch rebuild has not been executed, so full
-rebuildability is unproven. `README.md` holds the acceptance checklist and `STATUS.md`
-holds evidence.
+Status: selected design, implemented and live-verified on branch `ansible-agent-dev`.
+The current `agent-dev` VM runs the standard kernel only, XFCE/X11 with observed input and
+a real screenshot, T3 and OpenCode, a working provider request and key-only SSH with no
+root login. A guarded from-scratch replacement was executed once and the rebuilt guest
+passed full acceptance **after one hard Proxmox reset** on its first boot. Three later cold
+boots passed, but a genuinely zero-touch rebuild is still unproven. `README.md` holds the
+operator runbook and `STATUS.md` holds evidence.
 
 ## 1. Goal and shape
 
@@ -43,7 +44,11 @@ apply plus a readiness step, not two provider phases.
 
 This path was executed for the in-place change under approval (evidence 22). A fresh start
 is not the same operation: it replaces the protected VM and needs the separate, approved
-three-apply workflow.
+three-apply workflow with the exact `-replace` target. That exercise was executed once
+(evidence 30): unprotect `0/1/0`, replace `1/0/1` (only VM 100), reprotect `0/1/0`, final
+plan 0, protection `true`, destroy plan rejected. The first boot then stalled before
+cloud-init/SSH and needed one hard reset (evidence 31); acceptance passed after that
+(evidence 32). Zero-touch rebuild therefore remains an open caveat.
 
 ## 3. Image and NoCloud seed
 
@@ -65,7 +70,8 @@ three-apply workflow.
   delete the pre-existing legacy `ide2` cloud-init drive and re-imports it on read, so
   `ignore_changes = [description, initialization]` is a source-commented temporary
   exception. The legacy drive is retained but unused, and a fresh rebuild has only `ide3`,
-  where the exception is inert (evidence 24).
+  where the exception is inert. That was confirmed on the executed rebuild, which had
+  `ide3` only and no `ide2` (evidence 30).
 
 `replace_triggered_by` ties replacement to a changed image download, preventing an image
 change from becoming a silent in-place disk swap. The seed is intentionally not a
@@ -142,8 +148,10 @@ Back up `secrets/private/` offline. It is the only recovery root and is not in G
 - Proxmox protection and `prevent_destroy` remain enabled. A destructive replacement is a
   separate, explicitly reviewed three-apply workflow and is not part of the unified script.
 - A plan is not an apply. Pressing `--apply` is the user review checkpoint. One
-  non-destructive in-place apply has occurred under approval; no replacement or
-  from-scratch rebuild has.
+  non-destructive in-place apply occurred under approval (evidence 22), and one reviewed
+  three-apply replacement with guards restored occurred later (evidence 30). The final plan
+  was exit 0, protection was `true`, and a `plan -destroy` was rejected. No further
+  replacement is authorized by this document.
 - State is local and Git-ignored; concurrent applies are unsafe.
 
 ## 8. Verification and acceptance
@@ -153,7 +161,7 @@ artifact hashes, seed construction/verification, inventory parsing, playbook syn
 shell checks and Python compilation. Evidence 21 recorded the pre-apply plan of `1 to add,
 1 to change, 0 to destroy`.
 
-The in-place VM is live-verified across evidence 22–29:
+The guest is live-verified across evidence 22–29 and the rebuilt guest across 30–34:
 
 1. cloud-init status `done`, schema valid, seed consumed on boot.
 2. `qemu-guest-agent` active.
@@ -161,14 +169,22 @@ The in-place VM is live-verified across evidence 22–29:
 4. XFCE session active as `agent` through LightDM autologin on the standard kernel.
 5. Synthesized input observed and a real 1280x800 screenshot captured; the window
    disappears after `exit`.
-6. T3 loopback-only listener and managed policy/config present.
+6. T3 loopback-only listener on `127.0.0.1:3773` and managed policy/config present.
 7. A real OpenCode request returned exact `PROVIDER_OK`.
 8. Zero failed services.
-9. Terraform plan exit 0, and secret scans 0 hits.
+9. Terraform plan exit 0, protection `true`, and secret scans 0 hits.
 
-Still open: an explicit destroy/rebuild drill through the separately approved three-apply
-protected replacement. T3 desktop pairing is untested and no pairing token has been
-minted; no 10-minute idle soak was run.
+Rebuild-specific results (evidence 30–34): three guarded applies succeeded (`0/1/0`,
+`1/0/1` for only VM 100, `0/1/0`); fresh VM had `ide3` only; the first boot stalled before
+cloud-init/SSH and required one hard reset; post-reset Ansible was `ok=54 changed=33
+failed=0` then `ok=46 changed=0 failed=0`; `verify.yml` was `ok=19 changed=0 failed=0`;
+`verify-gui.yml` was `ok=31 changed=3 failed=0` with a real screenshot; the provider check
+returned `PROVIDER_OK`; final plan 0; host logs were idle with no storage fault; 3/3 later
+cold boots passed (~12–13 s).
+
+Still open: a **zero-touch** first boot. The executed rebuild needed a reset, and that
+intermittent stall is not fixed; the user stopped further rebuild testing. T3 desktop
+pairing is untested and no pairing token has been minted; no 10-minute idle soak was run.
 
 ## 9. Rejected alternatives
 

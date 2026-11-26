@@ -1,11 +1,13 @@
 # Proxmox Infrastructure Specification
 
 Status: this file specifies the **intended target**. The implementation is live on the
-current in-place `agent-dev` VM: standard kernel only, XFCE/X11 with observed input and a
-real screenshot, T3 and OpenCode running, provider request answered, SSH key-only with no
+current `agent-dev` VM: standard kernel only, XFCE/X11 with observed input and a real
+screenshot, T3 and OpenCode running, provider request answered, SSH key-only with no
 root login, idempotent Ansible convergence, zero failed units and a clean Terraform plan
-(evidence 22–29). **A from-scratch rebuild has not been executed**, so full rebuildability
-is not yet proven; the README destroy/rebuild gate remains open.
+(evidence 22–34). A guarded from-scratch replacement was executed once: unprotect,
+replace with the exact `-replace` target, reprotect, then full acceptance. It passed
+**after one hard Proxmox reset** on the first boot. Three later cold boots passed, but a
+genuinely zero-touch rebuild is still not proven, so that acceptance gate remains open.
 
 History: a NixOS route was abandoned before deployment after intermittent desktop
 read/hash failures (evidence 12–19). No NixOS image or runtime was delivered. That route
@@ -21,14 +23,15 @@ through `tools/terraform`, which injects the SOPS-managed provider environment.
 
 | Area | Intended target | Current implementation |
 | --- | --- | --- |
-| Proxmox resources | Pinned Debian image, API-only seed ISO, one protected VM, declared in `terraform/` | Applied in place (22); plan exit 0 (24); no rebuild |
-| Guest OS | Debian 13 genericcloud plus Ansible-managed configuration, standard kernel | Running standard kernel `6.12.118+deb13-amd64` only (28) |
-| Bootstrap | One NoCloud CIDATA ISO on `ide3`; no `initialization {}`, snippets or provider SSH | Seed consumed on boot; legacy `ide2` drive retained/unused under a documented exception |
-| Post-boot configuration | Ansible owns packages, files, users and services | Converged twice, second run `changed=0` |
-| Default tools | XFCE on X11, LightDM autologin, OpenCode 2.4.1, T3 0.1.12 on loopback | Running; screenshot, input, provider request verified |
-| SSH | Key-only `agent`, no root login | Enforced by sshd drop-in; root probe denied (25) |
+| Proxmox resources | Pinned Debian image, API-only seed ISO, one protected VM, declared in `terraform/` | Applied in place (22); plan exit 0 (24); guarded replacement executed once with guards restored (30) |
+| Guest OS | Debian 13 genericcloud plus Ansible-managed configuration, standard kernel | Running standard kernel `6.12.118+deb13-amd64` only (28, 32) |
+| Bootstrap | One NoCloud CIDATA ISO on `ide3`; no `initialization {}`, snippets or provider SSH | Seed consumed on boot (22, 32); fresh VM has `ide3` only, `ide2` absent (30); first fresh boot needed one hard reset (31) |
+| Post-boot configuration | Ansible owns packages, files, users and services | Converged twice in place (23–29); rebuilt guest `ok=54 changed=33` then `ok=46 changed=0` (32) |
+| Default tools | XFCE on X11, LightDM autologin, OpenCode 2.4.1, T3 0.1.12 on loopback | Running; screenshot, input, provider request verified (28, 29, 32) |
+| SSH | Key-only `agent`, no root login | Enforced by sshd drop-in; root probe denied (25, 32) |
 | Secrets | One SOPS ciphertext, controller-only decryption, one delivered key | Verified; secret scans 0 hits |
 | Terraform backend | Local backend for now; remote backend/locking deferred | Local Git-ignored state |
+| Zero-touch rebuild | First boot reaches cloud-init/SSH without manual intervention | **Not achieved**: one hard reset required (30–31); 3/3 later cold boots passed (34) |
 | Any other VM | Distribution choice deferred | None |
 
 ## Ownership split
@@ -62,10 +65,37 @@ Python and SSH; neither Ansible nor SOPS is installed on the VM or Proxmox.
 - Readiness: provider `wait_for_ip` is disabled (`disabled = true`; CIDRs cannot be set
   with it). `tools/provision-agent-dev.sh` waits for SSH, runs `cloud-init status --wait`
   and `cloud-init schema`, asserts `qemu-guest-agent`, then invokes Ansible. One apply,
-  then readiness — not two provider phases. Used successfully in evidence 22.
+  then readiness — not two provider phases. Used successfully in evidence 22 and,
+  after the reset described below, in evidence 32.
 - `replace_triggered_by` ties whole-VM replacement to a changed image download, so an
   image swap cannot become a silent in-place disk replacement. The seed is not a
   replacement trigger because Ansible owns post-boot state.
+
+## Rebuild results (evidence 30–34)
+
+A guarded from-scratch replacement was executed once:
+
+- **Three applies.** Unprotect (`100678d`) planned and applied `0/1/0`; the reviewed
+  replacement (`c648fd1`) used the exact `-replace=proxmox_virtual_environment_vm.agent_dev`
+  and planned/applied `1/0/1`, replacing only VM 100 while image and seed stayed no-ops;
+  reprotect (`a82f626`) applied `0/1/0`. The final plan was exit 0, protection was `true`,
+  and a non-executing `plan -destroy` was rejected by `prevent_destroy`.
+- **Fresh VM shape.** Only `ide3` was present (`ide2` absent), confirming the D13
+  exception is inert on a fresh rebuild.
+- **First boot did not self-heal.** SSH/cloud-init/guest-agent never came up within 900 s
+  even though the kernel answered ICMP. One hard API reset was issued; boot 0 then came up
+  healthy. The host was idle with no storage fault, and no deterministic configuration
+  error was proven (31, 33).
+- **Post-reset acceptance.** Readiness passed; first Ansible `ok=54 changed=33 failed=0`
+  with one expected kernel reboot; second `ok=46 changed=0 failed=0`. `verify.yml`
+  `ok=19 changed=0 failed=0`; `verify-gui.yml` `ok=31 changed=3 failed=0` with a real
+  1280x800 screenshot; bounded provider request returned exact `PROVIDER_OK`; final plan
+  exit 0; protection `true` (32).
+- **Later cold boots.** 3/3 passed, SSH ~12.2–12.4 s and cloud-init ~12.7–12.8 s, each
+  with a new `boot_id` and zero failed units (34).
+- **Conclusion.** Functional rebuild is demonstrated, but **zero-touch rebuild acceptance
+  remains open** because the first boot required a reset. The user stopped further rebuild
+  testing; the stall is not fixed or excused.
 
 ## Controller toolchain
 
@@ -158,7 +188,10 @@ Other VM distributions remain deferred.
 Proxmox `protection` (default true) and Terraform `lifecycle { prevent_destroy = true }`
 stay in place. Removing or weakening either is an explicit-review operation tied to a
 specific replacement plan. `tools/deploy-agent-dev.sh` refuses plans containing deletes or
-replacements; a destructive replacement requires a separate reviewed workflow.
+replacements; a destructive replacement requires a separate reviewed workflow. This was
+exercised once (evidence 30): guards were lowered only in dedicated commits, the exact
+`-replace` plan replaced only VM 100, and both guards were restored immediately. The final
+plan was exit 0, protection was `true`, and a `plan -destroy` was rejected.
 
 ### D5 — Secrets: SOPS + age, one shared identity, one encrypted file
 
@@ -235,7 +268,8 @@ and has no path to delete it when no `initialization` block is present.
 `terraform/main.tf` therefore keeps `ignore_changes = [description, initialization]` with
 an in-source citation of the provider code and a removal note. The `ide3` seed stays
 authoritative; the legacy drive is retained but unused; a fresh rebuild has only `ide3`,
-where the exception is inert. This is an explicit temporary exception, not a silent
+where the exception is inert. This was confirmed on the executed rebuild, which had `ide3`
+only and no `ide2` (evidence 30). This is an explicit temporary exception, not a silent
 suppression (evidence 24).
 
 ## Acceptance gates
@@ -251,10 +285,10 @@ suppression (evidence 24).
 
 ### After an approved apply
 
-Passed on the current in-place VM (evidence 22–29):
+Passed in place (evidence 22–29) and on the rebuilt guest after the reset (evidence 32):
 
 - The VM exists with approved resources, deletion protection enabled, and a follow-up
-  plan reports no drift (evidence 24).
+  plan reports no drift (evidence 24, 30).
 - The guest boots Debian 13 on the standard kernel; OpenSSH and `qemu-guest-agent` are
   active; Proxmox reports the expected address.
 - `agent` has sudo, working DNS and outbound HTTPS.
@@ -262,18 +296,27 @@ Passed on the current in-place VM (evidence 22–29):
 - No plaintext secret exists in Terraform state, cloud-init, logs, or anywhere in the
   guest except the one 0600 credential file; secret scans find 0 hits.
 
+### Zero-touch rebuild gate
+
+A rebuild is only accepted when the first boot reaches cloud-init `done`, SSH and the
+guest agent **without manual intervention**. This gate is **open**: the executed first
+boot required one hard reset (evidence 30–31). Three later cold boots passed (34), but
+they do not prove a fresh first boot and the user stopped further testing.
+
 ### Runtime acceptance
 
-Every checkbox in `README.md` "Acceptance checklist" must pass on a real guest: cloud-init
+Every check in the README verification section must pass on a real guest: cloud-init
 status/schema, guest agent, Ansible idempotency, XFCE session, observed input and non-blank
 screenshot, T3 loopback/policy, an OpenCode provider-authenticated minimal request, zero
-failed services, and then an explicit destroy/rebuild drill with the same checks. All but
-the destroy/rebuild drill are verified on the current in-place VM. Static checks alone are
-never sufficient, and the current VM is not a from-scratch rebuild.
+failed services, and then the same checks after a rebuild. The runtime checks passed on the
+rebuilt guest after the reset (32), including GUI and provider. The remaining gate is the
+zero-touch first boot above. Static checks alone are never sufficient.
 
 ## Operational boundary
 
 The agent may inspect and plan autonomously. Initial applies, replacement, destruction,
 host power/networking, authentication/permissions, deletion protection and state
 migration require user review. A plan is not an apply. One non-destructive in-place apply
-has occurred under approval (evidence 22); no replacement or from-scratch rebuild has.
+occurred under approval (evidence 22), and one reviewed three-apply replacement with the
+guards restored occurred later (evidence 30). The user stopped further rebuild testing; no
+additional replacement is authorized by this document.

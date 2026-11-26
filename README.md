@@ -1,258 +1,350 @@
-# homelab-proxmox
+# homelab-proxmox — `agent-dev` operator guide
 
-Proxmox VE 9.2 automation for one Debian 13 guest, `agent-dev`, using Terraform for
-infrastructure, an API-only cloud-init seed for first boot, and Ansible for everything
-after bootstrap. The implementation lives on branch `ansible-agent-dev`.
+This repository builds one disposable Debian 13 desktop VM named `agent-dev` on
+Proxmox VE. Terraform creates the Proxmox resources, a NoCloud cloud-init ISO does
+the one-time bootstrap, and Ansible owns everything inside the guest afterwards.
+The guest runs XFCE on X11, OpenCode `2.4.1` and T3 `0.1.12`.
 
-The current `agent-dev` VM is deployed and its in-place configuration is live-verified:
-standard kernel only, XFCE/X11 with observed input and a real screenshot, T3 and OpenCode
-running, provider request answered, SSH key-only with no root login, and idempotent Ansible
-convergence. Evidence 22–29 cover this. Full rebuildability is **not** proven: no
-from-scratch replacement has been executed. That remains a separately approved
-three-apply protected replacement.
+**Current truth.** The functional implementation is live-verified on the existing
+VM: the graphical session accepts synthesized input and produces a real screenshot,
+T3 listens on loopback only, a provider request succeeds, and Ansible converges
+idempotently. A from-scratch replacement was executed once, but its **first boot did
+not come up on its own** and needed one hard Proxmox reset. A clean, zero-touch
+rebuild is therefore still an open caveat — see
+[section 10](#10-troubleshooting-and-the-fresh-boot-caveat). No urgent repair is
+indicated: three later cold boots passed normally.
 
-History, kept short: earlier work pursued a NixOS image on `nixos-agent-dev-wip` and was
-abandoned before any deployment after intermittent desktop read/hash failures
-(evidence 12–19). No NixOS image or NixOS runtime was ever delivered. That build-route
-blocker is not part of the current Ansible design and is not a live infrastructure issue.
+The binding intent is in [`SPEC.md`](SPEC.md), observed evidence and gaps are in
+[`STATUS.md`](STATUS.md), and design rationale is in
+[`docs/agent-dev-design.md`](docs/agent-dev-design.md).
 
-`SPEC.md` is the binding specification. `STATUS.md` records evidence and open gaps.
-`docs/agent-dev-design.md` explains the selected design.
+## 1. What runs where (ownership)
 
-## Repository layout
+```text
+Desktop (this repo)
+  Terraform ── Proxmox API ──> Proxmox host (creates VM/disk/NIC/ide3 seed)
+  SOPS + age ── decrypts only on the desktop
+  Ansible ───── SSH ────────> guest (packages, files, users, services)
 
-| Path | Contents |
-| --- | --- |
-| `terraform/` | Proxmox root module: pinned Debian image download, seed ISO upload, VM, deletion protection |
-| `cloud-init/` | `user-data`, `meta-data`, `network-config` for the NoCloud seed (bootstrap only) |
-| `ansible/` | Controller project (`uv.lock`), playbooks, files, templates and vars |
-| `inventory/agent-dev.json` | Single source of non-secret VM facts, consumed by both Terraform and Ansible |
-| `inventory/agent-dev.pub` | `agent` SSH public key, substituted into the seed at build time |
-| `secrets/secrets.json` | Tracked SOPS ciphertext: `PROXMOX_VE_ENDPOINT`, `PROXMOX_VE_API_TOKEN`, `PROXMOX_VE_INSECURE`, `NEURALWATT_API_KEY` |
-| `secrets/private/` | Git-ignored private material: `age-key.txt` and `agent-dev_ed25519`; back up separately |
-| `tools/` | Controller bootstrap, seed builder, Terraform/SOPS wrapper, unified deploy, readiness and day-2 entrypoints |
-| `build/` | Git-ignored generated seed ISO, checksum sidecars and saved Terraform plan |
-| `.tools/` | Git-ignored pinned controller tools: uv environment, Ansible collections, SOPS binary |
-| `docs/agent-dev-design.md` | Design record for this Debian + Ansible route |
-| `SPEC.md`, `STATUS.md` | Intended state, observed state |
+Proxmox host   receives API requests and runs the VM; no Ansible, SOPS or Nix.
+cloud-init     one-time first boot only: agent user, SSH key, python3,
+               qemu-guest-agent, static network.
+Guest VM       needs only Python and SSH; nothing else from this repo runs on it.
+```
 
-## Intended architecture
+| Layer | Owns | Does not own |
+| --- | --- | --- |
+| Terraform | image download, seed upload, VM hardware, disk, NIC, `ide3` CD-ROM, deletion protection | guest packages, users, services, secrets |
+| cloud-init | one-time `agent` user, sudo, SSH key, `python3`, guest agent, network | anything after first boot |
+| Ansible | packages, config files, users, services, desktop, OpenCode, T3, the one delivered credential | Proxmox infrastructure, Terraform state |
+| SOPS + age | encryption at rest and desktop-side decryption | guest-wide secret distribution |
 
-| Layer | Owns |
-| --- | --- |
-| Terraform | Pinned Debian 13 genericcloud download, API-only seed ISO upload, VM hardware, disk, NIC, `ide3` CD-ROM, deletion protection. No `initialization {}` block, no Proxmox snippets, no provider SSH. `ignore_changes = [description, initialization]` is a documented temporary exception for a provider legacy-drive readback bug. |
-| Cloud-init (NoCloud ISO) | One-time bootstrap only: `agent` user, sudo, SSH key, `python3`, `qemu-guest-agent`, static network. Generated by project-local `pycdlib` with volume ID `CIDATA`. |
-| Ansible | Day-2 owner after bootstrap: packages, files, users, services, desktop, OpenCode, T3 and the delivered credential. |
-| SOPS + age | Controller-side secret source. Decryption happens on the desktop; only `NEURALWATT_API_KEY` is delivered to the guest. |
+Terraform disables provider `wait_for_ip`; readiness belongs to
+`tools/provision-agent-dev.sh`, which waits for SSH, cloud-init completion and
+schema validation, and checks `qemu-guest-agent` before Ansible.
 
-Terraform disables the provider `wait_for_ip`; readiness belongs to
-`tools/provision-agent-dev.sh`, which waits for SSH, cloud-init completion and schema
-validation, and asserts `qemu-guest-agent` before Ansible runs. This is one apply plus
-readiness, not a two-phase provider workflow.
+## 2. Prerequisites
 
-`bpg/proxmox` `0.123.1` cannot delete or avoid re-importing the legacy `vm-<id>-cloudinit`
-drive that predates this design, so `terraform/main.tf` carries a source-commented
-`ignore_changes = [description, initialization]` exception. The `ide3` seed stays
-authoritative; the legacy `ide2` drive is retained but unused. On a fresh rebuild only
-`ide3` exists and the exception is inert.
+Run everything from the repository root. You need:
 
-`inventory/agent-dev.json` is both the Ansible inventory and Terraform's source for
-VMID, name, MAC and network facts. No guest OS fact is duplicated in HCL.
+- **Terraform `1.17.2`** on `PATH`; `tools/terraform version` should report provider
+  `bpg/proxmox 0.123.1`. Always use `tools/terraform`, not bare `terraform`.
+- **`uv`, `git` and `curl`** on the desktop. `uv` supplies the locked Ansible and
+  seed-builder environment.
+- **Proxmox API access** to `https://192.168.1.210:8006/` with the token stored in
+  SOPS. The host needs node `pve`, `local` storage accepting `import` + `iso`,
+  `local-lvm`, and `vmbr0`.
+- **A router reservation** for `192.168.1.211` on MAC `02:ad:de:00:00:64` before
+  any apply. The address is static inside the guest.
+- **The private inputs** below, restored from your offline backup.
 
-## Pinned versions
+Controller tooling is **project-local**. `tools/bootstrap-tools.sh` installs pinned
+SOPS, the locked `uv` environment, the `community.sops` collection and the seed ISO
+under `.tools/` and `build/`. No system Nix, Ansible, SOPS or Python packages are
+required or installed by this project.
 
-- Terraform CLI `1.17.2` in `~/.local/bin`; provider `bpg/proxmox` `0.123.1` (lock file
-  committed).
-- Debian image: `debian-13-genericcloud-amd64-20261123-2671.qcow2`, sha512
-  `76488ba3bea2349cc595fedad7748b8ba98d6b36da398eaf2bbbae3db896ba1017d4ff41cd277926784cef2c1c11145a0d600f9b4afde9b8f174d698db0cda03`.
-- Controller project (`ansible/uv.lock`): `ansible-core` `2.21.6`, `pycdlib` `1.22.0`,
-  `community.sops` `2.5.1`, project-local SOPS `3.13.3`. The guest needs only Python and
-  SSH; no Ansible is installed on the VM or Proxmox.
-- Debian package archive pinned to snapshot.debian.org timestamp `20261124T000000Z`.
-- OpenCode `2.4.1` npm platform artifact, SHA512
-  `1584009e779594b9aacbceb6ebbe2fbd15648fcc87b990051c9195dd4086431a3c68a1b9f081cf2abb296f1aee55a8e7204a5bd2df0f78eeb71ffa16e2f246e4`.
-- T3 `0.1.12` standalone archive, SHA256
-  `9ba3db46e3554fb9970fd5ede9e823c2f6d6f6763f40340bd4c8ef6b09501c54`.
-- Model id `neuralwatt/mimo-v2.6-pro`; T3 serves on loopback `127.0.0.1:3773` with
-  `T3CODE_HOME=/home/agent/.t3`.
-- Guest SSH keypair: public key committed in `inventory/agent-dev.pub`; private key at
-  Git-ignored `secrets/private/agent-dev_ed25519` (mode 0600).
+Terraform state lives at `terraform/terraform.tfstate` (mode `0600`, Git-ignored).
+It is **local only and not remotely backed up**; do not run concurrent applies.
 
-## Prerequisites
+## 3. Private inputs and secrets
 
-1. **Restore `secrets/private/` from its offline backup.** It holds the only copy of the
-   age identity (`age-key.txt`, mode 0600) and the active SSH private key
-   (`agent-dev_ed25519`, mode 0600). Git cannot reconstruct either.
-2. `uv` and `curl` on the desktop `PATH`; Terraform `1.17.2` installed in `~/.local/bin`.
-   No system Ansible, SOPS, Python package or Proxmox package is installed by this
-   project.
-3. Proxmox baseline: node `pve`, `local` storage accepting `import` and `iso` content,
-   `local-lvm`, `vmbr0`, API token `terraform@pve!provider`.
-4. `192.168.1.211` free on the LAN and reserved on the Huawei router for MAC
-   `02:ad:de:00:00:64`.
+| Input | Path | In Git? | Notes |
+| --- | --- | --- | --- |
+| SOPS ciphertext | `secrets/secrets.json` | yes | `PROXMOX_VE_ENDPOINT`, `PROXMOX_VE_API_TOKEN`, `PROXMOX_VE_INSECURE`, `NEURALWATT_API_KEY` |
+| age identity | `secrets/private/age-key.txt` | no | mode `0600`; decrypts the ciphertext |
+| SSH private key | `secrets/private/agent-dev_ed25519` | no | mode `0600`; logs in as `agent` |
+| SSH public key | `inventory/agent-dev.pub` | yes | substituted into the seed |
 
-## Secrets
+`secrets/private/` is the only recovery root and is **not in Git**. Back it up
+separately and offline. Anyone holding the age key and the ciphertext can decrypt
+every secret in the file.
 
-One tracked ciphertext, one private age identity. The identity and the ciphertext are
-never delivered together to a guest.
+Safe edit command, after `tools/bootstrap-tools.sh` has installed SOPS:
 
 ```sh
-# after tools/bootstrap-tools.sh has installed the pinned SOPS binary
 SOPS_AGE_KEY_FILE=secrets/private/age-key.txt .tools/bin/sops edit secrets/secrets.json
-
-# safe shape check; prints no plaintext
-SOPS_AGE_KEY_FILE=secrets/private/age-key.txt .tools/bin/sops filestatus secrets/secrets.json
 ```
 
-`sops decrypt` prints plaintext to the terminal; treat that output as a secret and never
-paste, log or commit it. Terraform credentials are injected only into the Terraform
-process environment through `tools/terraform` → `tools/with-secrets.sh`.
+Do not run `sops decrypt` casually: it prints plaintext to the terminal. Treat that
+output as a secret and never paste, log or commit it. Never put private values in
+documentation.
 
-Delivery is deliberately narrow: the `community.sops` lookup reads the ciphertext on the
-controller, and only `NEURALWATT_API_KEY` is copied over SSH to
-`/home/agent/.config/opencode/neuralwatt.key` (owner `agent`, mode 0600, no trailing
-newline, `no_log`). OpenCode reads it through `{file:...}`. The age key, the full secret
-JSON and the Proxmox credentials never reach the guest.
+### Secret flow
 
-Back up `secrets/private/` separately and offline. It is not in Git.
+1. The **desktop** decrypts `secrets/secrets.json` with the local age key.
+2. **Terraform** receives only the Proxmox environment variables, injected by
+   `tools/terraform` → `tools/with-secrets.sh`; credentials stay out of HCL, state
+   config, shell history and logs.
+3. **Ansible** reads the same ciphertext with the `community.sops` lookup and
+   delivers exactly one value: `NEURALWATT_API_KEY`, written over SSH to
+   `/home/agent/.config/opencode/neuralwatt.key` as `agent`, mode `0600`, with no
+   trailing newline and `no_log`.
+4. The age key, the full JSON and the Proxmox token **never leave the desktop**.
+   OpenCode reads its key through `{file:/home/agent/.config/opencode/neuralwatt.key}`;
+   T3 drives OpenCode with that config.
 
-## Safe commands
+## 4. Safe first run against the current VM
 
-All commands run from the repository root.
+This is the low-risk path: the VM already exists and is configured. It teaches the
+commands without pretending to be a fresh-boot experience.
 
 ```sh
-# controller tools, pinned SOPS, Ansible collection, seed ISO
+# 1. Install pinned controller tools, collection and seed ISO (idempotent).
 tools/bootstrap-tools.sh
 
-# Terraform init (the lockfile is read-only)
-tools/terraform init -input=false -lockfile=readonly
+# 2. Plan only. Review it. Current expected result: "No changes".
+tools/terraform plan -input=false
 
-# plan only; 0 = no changes, 2 = changes pending, 1 = error
-tools/terraform plan -input=false -lock-timeout=60s \
-  -out=../build/agent-dev.tfplan -detailed-exitcode
+# 3. Apply only after reviewing that plan. With no changes this is a no-op,
+#    not a fresh install.
+tools/terraform apply -input=false
 
-# inspect the saved plan without printing secrets
-tools/terraform show -no-color ../build/agent-dev.tfplan
-```
+# 4. Readiness (SSH, cloud-init, qemu-guest-agent) then Ansible convergence.
+tools/provision-agent-dev.sh
 
-`-lockfile=readonly` is an `init`-only flag. `tools/terraform` supplies the SOPS-managed
-Proxmox environment and keeps credentials out of HCL, shell history and logs.
-
-### Deploy boundary
-
-`tools/deploy-agent-dev.sh` is the single operator entrypoint:
-
-1. Runs `tools/bootstrap-tools.sh`.
-2. Saves a Terraform plan to `build/agent-dev.tfplan`.
-3. No changes → continues to readiness and Ansible. Changes without `--apply` → prints
-   the saved plan and stops. Changes with `--apply` → applies only that saved plan.
-4. Runs `tools/provision-agent-dev.sh`: bounded SSH wait, cloud-init status and schema,
-   `qemu-guest-agent` assertion, then Ansible.
-
-`--apply` requires an interactive TTY. The wrapper refuses any plan that deletes or
-replaces a resource, never passes `-replace`, and never disables Proxmox protection or
-`prevent_destroy`. A destructive replacement remains a separate, explicitly reviewed
-three-apply workflow and is not implemented in this script.
-
-## Fresh-start procedure
-
-```sh
-git clone <repo> homelab-proxmox
-cd homelab-proxmox
-
-# 1. Restore secrets/private/ (age-key.txt 0600, agent-dev_ed25519 0600) from backup.
-# 2. Confirm the Huawei reservation for 02:ad:de:00:00:64 / 192.168.1.211.
-tools/bootstrap-tools.sh
-tools/terraform init -input=false -lockfile=readonly
-
-# 3. Plan only. With pending changes this prints the saved plan and stops.
-tools/deploy-agent-dev.sh
-
-# 4. Review build/agent-dev.tfplan: adds/updates only, 0 destroy, no disk replacement.
-# 5. Apply the reviewed saved plan, then readiness and Ansible (interactive TTY).
-tools/deploy-agent-dev.sh --apply
-```
-
-The in-place changes from evidence 21 were applied under approval as evidence 22: one seed
-add, one in-place VM change, zero destroys, no disk change. The current state plans clean
-(evidence 24: exit 0, no changes). A fresh start is **not** the same operation as that
-in-place apply: it replaces the protected VM and needs a separately approved three-apply
-workflow, which is not implemented in `tools/deploy-agent-dev.sh`. On a fresh state the
-plan creates the image download, seed ISO and the VM with only the `ide3` seed CD-ROM.
-
-If a plan ever proposes a delete or replacement, stop. That path needs the separate
-reviewed replacement workflow; `tools/deploy-agent-dev.sh` will refuse it by design.
-
-## Day-2
-
-```sh
-# converge the guest
+# 5. One more configuration pass; expect changed=0.
 tools/ansible.sh
+```
 
-# read-only runtime checks
+Expected results:
+
+- `tools/terraform plan -input=false` exits `0` and reports no changes.
+- `tools/terraform apply -input=false` re-plans and, with the current state, applies
+  nothing (`0 added, 0 changed, 0 destroyed`). If it ever proposes real changes,
+  stop and review before continuing.
+- `tools/provision-agent-dev.sh` reaches `agent@192.168.1.211`, reports cloud-init
+  `done`, a valid schema, `qemu-guest-agent: active`, then runs Ansible.
+- `tools/ansible.sh` is the day-2 entrypoint. On an already-converged VM it should
+  finish with `changed=0` and `failed=0`.
+
+Running these commands does **not** reproduce a first boot or a rebuild. For that,
+read the next section and the optional exercise in section 9.
+
+## 5. Applying to a future NEW or blank VM
+
+On empty Terraform state the plan creates the image download, the seed ISO and the
+VM with only the `ide3` seed CD-ROM. The sequence is one apply, then readiness, then
+Ansible — not a two-phase provider workflow.
+
+```sh
+# 0. Clone the repo and restore secrets/private/ from backup. Confirm the router
+#    reservation for 192.168.1.211 / 02:ad:de:00:00:64.
+
+# 1. Controller tools and the NoCloud seed.
+tools/bootstrap-tools.sh
+
+# 2. Initialise the local backend; the committed lock file is read-only.
+tools/terraform init -input=false -lockfile=readonly
+
+# 3. Save a plan for review.
+tools/terraform plan -input=false -out=../build/agent-dev.tfplan
+tools/terraform show -no-color ../build/agent-dev.tfplan
+
+# 4. Apply the exact reviewed plan only if it matches expectations.
+tools/terraform apply -input=false ../build/agent-dev.tfplan
+
+# 5. Wait for cloud-init/SSH and converge. Use --replace-host-key only when this
+#    apply replaced the VM (a new VM mints a new host key).
+tools/provision-agent-dev.sh
+
+# 6. Prove idempotency.
+tools/ansible.sh
+```
+
+Review the plan before applying: on a fresh state expect the image download, the
+seed ISO and one VM create, with **zero destroys**, no replacement, and only `ide3`
+as the seed device. If a plan ever proposes deleting or replacing a resource, stop.
+
+### Convenience wrapper
+
+`tools/deploy-agent-dev.sh` runs bootstrap, saves a plan, and then:
+
+- **no changes** → continues to readiness and Ansible;
+- **changes without `--apply`** → prints the saved plan and stops;
+- **changes with `--apply`** → applies only that saved plan, then runs readiness and
+  Ansible. `--apply` requires an interactive TTY.
+
+The wrapper refuses any plan containing a delete or replacement, never passes
+`-replace`, and never disables Proxmox protection or `prevent_destroy`. It is a
+convenience over the individual commands above, not a replacement for reviewing
+them.
+
+## 6. Verification
+
+Run the read-only runtime checks and the real GUI test explicitly:
+
+```sh
+# Services, kernel, SSH policy, T3 loopback, file modes. Read-only.
 ANSIBLE_PLAYBOOK=ansible/playbooks/verify.yml tools/ansible.sh
 
-# GUI acceptance: synthesized input into a real terminal on the live XFCE session,
-# maim capture, window-gone proof, screenshot fetched to evidence
+# Real desktop: requires an already-active agent X11 session. Not read-only.
 ANSIBLE_PLAYBOOK=ansible/playbooks/verify-gui.yml tools/ansible.sh
 ```
 
-`verify-gui.yml` requires an already-active `agent` X11 console session and never restarts
-LightDM. It writes the screenshot to
-`/tmp/opencode/homelab-proxmox-evidence/29-xfce-unlocked.png` (mode 0600).
+Expected recaps:
 
-`tools/ansible.sh` sets the locked uv environment, Ansible collection path and
-`SOPS_AGE_KEY_FILE` itself.
+- `verify.yml`: `ok=19 changed=0 failed=0` on the current guest. It asserts the
+  standard kernel only, SSH key-only with no root login, active LightDM/T3/guest
+  agent, T3 listening only on `127.0.0.1:3773`, and the managed file modes.
+- `verify-gui.yml`: typically `failed=0` with a few changes, because it does real
+  work: it opens a terminal titled `HOMELAB_GUI_PROOF`, types a harmless
+  `printf 'GUI_INPUT_OK'` with `xdotool`, captures the screen with `maim`, fetches
+  the PNG, then types `exit` and asserts the window disappeared. A passing run
+  proves observed input and a real desktop, not merely running services.
 
-## Acceptance checklist
+The screenshot is fetched to
+`/tmp/opencode/homelab-proxmox-evidence/29-xfce-unlocked.png` (mode `0600`). Re-running
+overwrites that path; the rebuilt-guest acceptance copy is `32-xfce-rebuilt.png`.
 
-Checked boxes are live-verified on the current in-place VM; the rebuild drill is the only
-remaining runtime gate.
+### Bounded provider check
 
-- [x] `cloud-init status` reports `done`; `cloud-init schema` validates the applied
-      user-data (evidence 22).
-- [x] `qemu-guest-agent` is active (evidence 22).
-- [x] First Ansible run succeeds; a second run reports `changed=0` (evidence 23, 28).
-- [x] XFCE on X11 is active through LightDM autologin as `agent`, with its session bus
-      (evidence 28, 29).
-- [x] A harmless synthesized input is observed, and `maim` produces a non-blank
-      screenshot artifact (evidence 28, 29).
-- [x] T3 listens only on `127.0.0.1:3773`; its managed policy and OpenCode config are
-      present (evidence 23).
-- [x] OpenCode completes a minimal provider-authenticated request (evidence 26).
-- [x] `systemctl --failed` reports zero failed services (evidence 25, 28).
-- [ ] An explicit destroy/rebuild drill repeats every check above on the rebuilt guest.
+This is the verified, bounded command from the acceptance run (timeout `180`). It
+prints only the model reply, never the credential:
 
-## Implemented versus verified
+```sh
+ssh -i secrets/private/agent-dev_ed25519 agent@192.168.1.211 \
+  'cd /home/agent && timeout 180 opencode run --standalone --archived \
+     --model neuralwatt/mimo-v2.6-pro "Reply with exactly the token PROVIDER_OK and nothing else."'
+```
 
-| Item | Implemented | Verified |
-| --- | --- | --- |
-| Terraform image, seed upload, VM, guards | Yes | Applied in place (evidence 22); plan clean (evidence 24); no from-scratch rebuild |
-| NoCloud seed generation | Yes (`pycdlib`, CIDATA, sidecar) | Built, reopened and consumed on the existing VM's boot (evidence 22) |
-| Ansible role: Debian snapshot, kernel, XFCE, LightDM, OpenCode, T3 | Yes | Converged twice, `changed=0`; full verify passes (evidence 23–29) |
-| Unified deploy and readiness scripts | Yes | Readiness path used; full replace workflow untested |
-| Secrets layout and controller-side lookup | Yes | `sops filestatus`, key presence, inventory/key match; secret scans 0 hits |
-| Runtime GUI, provider request, idempotency, rebuild | Yes (code) | GUI/provider/idempotency verified; rebuild not performed |
+Expected output ends with exactly `PROVIDER_OK`. Do not add flags that dump
+configuration or environment.
 
-## Known limitations
+## 7. Day-2 workflow
 
-- **No from-scratch rebuild proof.** The current in-place VM is live-verified, but a fresh
-  replacement through the three-apply protected workflow has not been executed, so full
-  rebuildability is unproven.
-- **Legacy cloud-init drive exception.** The old `ide2` drive lingers because the provider
-  cannot delete it; `ignore_changes` hides it. Fine for now, inert on a fresh VM.
-- **T3 desktop pairing untested.** No pairing token has been minted and the T3 desktop
-  client has not been paired against the loopback-only server.
-- **No idle-soak test.** Screen locking is disabled and proven by config and process
-  state, but no 10-minute idle soak was run.
-- **Local Terraform state, no locking.** State is Git-ignored; do not run concurrent
-  applies. Remote backend and locking are deferred.
-- **Hardening deferred.** `PROXMOX_VE_INSECURE=true`, the broad token role, provider
-  version floors, CI and scanners are unchanged.
-- **Static IP dependency.** `192.168.1.211` needs the router reservation before any
-  apply.
-- **Secrets backup is manual.** `secrets/private/` is the only recovery root and is not
-  in Git.
-- **Single node.** Everything is pinned to `node_name = "pve"`; no cluster, HA or
-  migration support.
-- **No NixOS, KDE, VNC or RDP.** Those routes are not part of this design.
+Ansible is the normal owner of guest state.
+
+1. Edit the Ansible source: `ansible/playbooks/agent-dev.yml`,
+   `ansible/vars/main.yml`, `ansible/files/` or `ansible/templates/`.
+2. Converge: `tools/ansible.sh`.
+3. Re-run the verification playbooks from section 6.
+
+Use Terraform **only** for Proxmox resources: `terraform/main.tf`,
+`terraform/variables.tf` and the image/seed pins. Terraform does not configure the
+guest OS.
+
+Reading order to learn the implementation:
+
+1. `inventory/agent-dev.json` — the single non-secret source for VMID, name, MAC,
+   address, gateway and DNS.
+2. `terraform/main.tf` — image, seed upload, VM hardware, `ide3`, protection.
+3. `cloud-init/user-data` — what bootstrap does once.
+4. `ansible/playbooks/agent-dev.yml` — the full guest convergence.
+5. `ansible/vars/main.yml` — pinned package/tool versions.
+6. `ansible/playbooks/verify.yml` and `verify-gui.yml` — what “working” means.
+
+## 8. T3 desktop next step
+
+On the desktop T3 client: **Add Environment → SSH → `agent@192.168.1.211`**, using
+the local private key `secrets/private/agent-dev_ed25519`. If the VM was replaced,
+expect a new SSH host key and accept it explicitly. Desktop pairing has **not** been
+tested by the agent, and no pairing token has been minted — there are no token
+instructions here; do not invent one. A GUI console is available from the Proxmox UI
+(VM `100` → Console) if SSH is unavailable.
+
+## 9. OPTIONAL DESTRUCTIVE: from-scratch rebuild exercise
+
+**Do not run this as part of the safe first run.** It destroys the current VM disk.
+Only do it when you deliberately want to rehearse a replacement. The current state
+is healthy; a rebuild is not required now.
+
+The three guard commits on `ansible-agent-dev` are the reference pattern:
+
+| Commit | Change |
+| --- | --- |
+| `100678d` | `vm_protection_enabled` default `true` → `false` (unprotect only) |
+| `c648fd1` | `prevent_destroy = true` → `false` (allow the reviewed replacement) |
+| `a82f626` | both restored to `true` (reprotect immediately) |
+
+You execute each phase yourself. For every phase: save a plan, inspect it, apply
+that exact saved plan with `-input=false`, and **stop if the plan differs** from the
+expected summary.
+
+1. **Baseline.** `tools/terraform plan -input=false -detailed-exitcode` must exit
+   `0` (no changes). Do not start otherwise.
+2. **Unprotect.** Edit `terraform/variables.tf` only: default `false`. Save and apply
+   a plan. Expect exactly `0 to add, 1 to change, 0 to destroy` — VM protection
+   `true → false` only.
+3. **Replace.** Edit `terraform/main.tf` only: `prevent_destroy = false`. Build the
+   plan with the exact target:
+   `tools/terraform plan -input=false -replace=proxmox_virtual_environment_vm.agent_dev -out=../build/agent-dev-replacement.tfplan`.
+   Expect exactly `1 to add, 0 to change, 1 to destroy`: **only VM 100** is
+   replaced. The image and seed must be no-ops. **The current disk is destroyed. No
+   other resource action is allowed.** Stop if the plan differs, then apply the
+   saved plan with `-input=false`.
+4. **Reprotect immediately.** Restore defaults to `true` in both files. Apply a plan
+   expecting exactly `0 to add, 1 to change, 0 to destroy` — protection
+   `false → true` only.
+5. **Final guards.** `tools/terraform plan -input=false -detailed-exitcode` must
+   exit `0`; read back `protection = true`; and
+   `tools/terraform plan -destroy -input=false` must be **rejected** by
+   `prevent_destroy`.
+6. **Readiness.** If the VM was replaced, run
+   `tools/provision-agent-dev.sh --replace-host-key`. Expect the first-boot caveat
+   below; one hard reset may be needed before SSH/cloud-init appear. Then run
+   `tools/ansible.sh` a second time and require `changed=0`.
+
+Full rationale and the exact observed results are in `SPEC.md` and `STATUS.md`.
+
+## 10. Troubleshooting and the fresh-boot caveat
+
+- **Fresh first boot can stall.** During the one executed replacement, the first
+  boot froze in early userspace: the kernel answered ICMP and the network was up,
+  but cloud-init never finished and SSH/guest agent never started. One hard Proxmox
+  reset (`POST /nodes/pve/qemu/100/status/reset`) brought it up. This is an
+  intermittent first-boot failure, **not fixed**.
+- **The VGA console can look frozen.** Early getty/status output was partly routed
+  to a non-existent `ttyS0`, so AppArmor and boot lines are partly hidden. In the
+  failing boot the stall was real, not only a display artifact.
+- **Host and storage were clean.** Proxmox logs were idle during the stall; host
+  iowait was ~0, `local-lvm` was active, and NVMe SMART reported `PASSED`. No
+  `aio`/`iothread` change is justified by the evidence.
+- **Three later cold boots passed.** SSH ready in ~12.2–12.4 s and cloud-init done
+  in ~12.7–12.8 s, each with a new boot ID and zero failed units. Further rebuild
+  testing was stopped deliberately; the zero-touch rebuild acceptance gate stays
+  open.
+- **Evidence** for this caveat is `30`–`34` in
+  `/tmp/opencode/homelab-proxmox-evidence/` (`30-from-scratch-rebuild.log`,
+  `31-transient-boot-debug.log`, `32-fresh-acceptance.log`,
+  `33-proxmox-stall-logs.log`, `34-cold-boots.log`).
+- **No screen locker.** Light-locker is disabled on purpose for this unattended
+  sandbox; no 10-minute idle soak was run. Behavior is proven by configuration and a
+  fresh session, not a long idle test.
+
+## 11. Glossary and further detail
+
+| Term | Meaning here |
+| --- | --- |
+| **plan** | Terraform's non-destructive preview of actions. Exit `0` = no changes, `2` = changes pending, `1` = error. |
+| **apply** | Executes a reviewed plan. Never equivalent to a plan; review it first. |
+| **cloud-init** | First-boot bootstrap from the NoCloud `CIDATA` ISO on `ide3`; no day-2 ownership. |
+| **Ansible idempotency** | Re-running the same playbook converges to the same state; a second run reports `changed=0`. |
+
+- [`SPEC.md`](SPEC.md) — intended state, ownership, decisions and acceptance gates.
+- [`STATUS.md`](STATUS.md) — dated evidence, current verification table, open gaps.
+- [`docs/agent-dev-design.md`](docs/agent-dev-design.md) — why this Debian + Ansible
+  design was chosen and which alternatives were rejected.
+
+Open gaps in one line: zero-touch rebuild reliability, T3 desktop pairing, a real
+idle soak, the legacy cloud-init `ide2` ignore (inert on a fresh VM with `ide3` only),
+remote Terraform state/locking, and deferred hardening.
