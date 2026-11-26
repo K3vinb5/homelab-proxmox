@@ -1,6 +1,6 @@
 # STATUS
 
-Last executed: 2026-11-26 (evidence 20–34). Branch `ansible-agent-dev`.
+Last executed: 2026-11-26 (evidence 20–36). Branch `ansible-agent-dev`.
 Machine: desktop → Proxmox VE 9.2.41 `pve` at `https://192.168.1.210:8006/`.
 
 Current target: one Debian 13 `agent-dev` guest managed by Terraform for infrastructure,
@@ -8,16 +8,24 @@ an API-only NoCloud seed for first boot, and Ansible for packages, files and ser
 OpenCode `2.4.1` and T3 `0.1.12` are required default tools; XFCE on X11 is the mandatory
 graphical sandbox; SOPS + age is the single secret source.
 
-**The current guest is healthy and live-verified.** Standard kernel only, XFCE/X11
-with observed input and a real screenshot, T3 and OpenCode running, provider request
-answered, SSH key-only with no root login, idempotent Ansible, zero failed units, and a
-clean Terraform plan. A guarded from-scratch replacement was executed once (evidence
-30–34): three applies succeeded and the rebuilt guest passed full Ansible, verification,
-GUI, provider and cold-boot checks **after one hard reset**. The very first boot did not
-reach cloud-init/SSH on its own, so **zero-touch rebuild acceptance remains open**.
-That intermittent first-boot stall is not fixed; the user stopped further rebuild
-testing. Full rebuildability is therefore functionally demonstrated but not yet
-zero-touch.
+**The current deployment is intentionally empty.** At the user's request the whole
+stack was torn down on 2026-11-26 (evidence 35–36): VM 100 and its disk, the NoCloud
+seed ISO and the cached Debian image were destroyed, Terraform state holds zero
+resources (serial 23), and a read-only API check proved every guest/image/ISO volume
+absent. The deletion guards are restored in the code tree with no final apply, so the
+next plan is exactly `3 to add, 0 to change, 0 to destroy`. No guest exists until the
+user runs the deployment guide themselves.
+
+The implementation itself was **functionally verified earlier** on a real guest
+(evidence 22–34): standard kernel only, XFCE/X11 with observed input and a real
+screenshot, T3 and OpenCode running, provider request answered, SSH key-only with no
+root login, idempotent Ansible, zero failed units, and a clean Terraform plan. A
+guarded from-scratch replacement was executed once (evidence 30–34) and the rebuilt
+guest passed full Ansible, verification, GUI, provider and cold-boot checks **after
+one hard reset**. That evidence is proof of the code and of past running services, not
+of a currently running service. The very first boot did not reach cloud-init/SSH on its
+own, so **zero-touch first-boot acceptance remains open** — the caveat now applies to
+the user's upcoming deployment.
 
 ## 2026-11-26 — Static implementation checks pass (evidence 20)
 
@@ -187,21 +195,64 @@ Three ACPI shutdown → cold start cycles, never a reset: SSH ready at 12253, 12
 standard kernel only, zero failed units. Recurrence: none. This does **not** resolve or
 excuse the first-boot failure, and the user stopped further rebuild testing.
 
-## Current full verification (evidence 25–34)
+## 2026-11-26 — Approved full infrastructure teardown (evidence 35–36)
 
-Standard kernel only; XFCE/X11 active; no locker process; T3 `0.1.12` on loopback `3773`;
-OpenCode `2.4.1` with a provider request returning exact `PROVIDER_OK`; SSH key-only with
-no root login; `qemu-guest-agent` active; zero failed units; Terraform plan no changes;
-protection `true`; secret scans 0 hits. The rebuilt guest passed these checks after one
-hard reset (32), and 3/3 later cold boots passed (34). The current functional system is
-healthy; zero-touch rebuild acceptance remains open because the first boot needed that
-reset.
+Baseline `d447e3d`. Scope was the user-approved deletion of exactly three resources:
+VM 100 with its disk, the NoCloud seed ISO, and the cached Debian 13 image. No host,
+network, authentication, secret or tool change was made. Three phase commits were used,
+and every phase applied only a saved, inspected plan:
+
+- Phase A, `8e1745d` "Prepare infrastructure teardown": `vm_protection_enabled` default
+  `true` → `false`, `prevent_destroy` still `true`. Plan and apply
+  `0 to add, 1 to change, 0 to destroy` — VM protection `true → false` only.
+- Phase B, `6baec71` "Allow approved infrastructure teardown": `prevent_destroy`
+  `true` → `false` (the only change). Saved destroy plan: exactly
+  `0 to add, 0 to change, 3 to destroy`, at the same three addresses as the evidence 35
+  plan — `proxmox_virtual_environment_vm.agent_dev` (`id=100`),
+  `proxmox_virtual_environment_file.agent_dev_seed`
+  (`local:iso/agent-dev-seed-bc3e7c05fdb39f4c.iso`) and
+  `proxmox_download_file.debian_13_genericcloud`
+  (`local:import/debian-13-genericcloud-amd64-20261123-2671.qcow2`). Apply:
+  `0 added, 0 changed, 3 destroyed`.
+- Phase C, `b260dda` "Restore guards after infrastructure teardown": both guards
+  restored to `true` in the code tree, **not applied**. `git diff d447e3d` over the tree
+  is empty, so the final code is identical to `d447e3d`.
+
+State and absence proof, all read-only afterwards:
+
+- `tools/terraform state list` returned zero lines; state `serial=23`,
+  `resources=[]`.
+- API `GET /version` → `9.2.41`; `GET /nodes/pve/qemu` → `[]`; VM 100 status and config
+  → HTTP 500 `Configuration file 'nodes/pve/qemu-server/100.conf' does not exist`;
+  `local` content for `iso`, `import` and all types → `[]`; `local-lvm` content → `[]`.
+  No `vm-100`, seed or Debian image entries remained.
+- Host storage configuration was unchanged: `local` (dir) and `local-lvm` (lvmthin)
+  both active and enabled.
+- Final `tools/terraform plan -detailed-exitcode -input=false` exited `2` with exactly
+  `3 to add, 0 to change, 0 to destroy` — the expected plan for the user's fresh
+  deployment.
+- Preserved local inputs: `secrets/private/age-key.txt` (0600), `.git`, `terraform/`,
+  `.tools/`, `tools/`; working tree clean.
+- Secret scan of the captured artifacts: 3 secret values scanned, 0 matches; pattern
+  scan for age keys, `PVEAPIToken`, private-key markers, `sops:`, `age1` and
+  `password` also 0 matches.
+
+## Historical full verification (evidence 25–34, before the teardown)
+
+These results are proof of the code and of the guest as it then existed; they are not
+current running services. Standard kernel only; XFCE/X11 active; no locker process; T3
+`0.1.12` on loopback `3773`; OpenCode `2.4.1` with a provider request returning exact
+`PROVIDER_OK`; SSH key-only with no root login; `qemu-guest-agent` active; zero failed
+units; Terraform plan no changes; protection `true`; secret scans 0 hits. The rebuilt
+guest passed these checks after one hard reset (32), and 3/3 later cold boots passed
+(34). Zero-touch first boot remains open because the first boot needed that reset.
 
 ## Verification status
 
 | Item | Implemented | Verified |
 | --- | --- | --- |
-| Terraform image/seed/VM/guards | Yes | Applied in place (22); plan exit 0 (24); guarded replacement once with guards restored (30) |
+| Deployed infrastructure right now | No — intentionally empty | 0 resources; VM/ISO/import absent by read-only API; final plan 3 to add (36) |
+| Terraform image/seed/VM/guards | Yes | Applied in place (22); plan exit 0 (24); guarded replacement once with guards restored (30); full teardown with guards restored in code only (36) |
 | NoCloud seed (pycdlib, CIDATA) | Yes | Built, reopened and consumed on boot (22); `ide3` only on fresh VM (30) |
 | Ansible Debian snapshot, kernel, XFCE, LightDM, OpenCode, T3 | Yes | Converged twice, `changed=0` (23–29); fresh `ok=54 changed=33` then `ok=46 changed=0` (32) |
 | Unified deploy and readiness scripts | Yes | Readiness path used; wrapper unchanged and still refuses destructive plans |
@@ -214,9 +265,11 @@ reset.
 | OpenCode provider-authenticated request | Yes | Exact `PROVIDER_OK` (26, 32); bounded 180 s |
 | Zero failed services | Yes | 0 failed units (25, 28, 32, 34) |
 | Three guarded replacement applies | Yes | Unprotect 0/1/0, replace 1/0/1, reprotect 0/1/0; final plan 0, protection true, destroy plan rejected (30) |
-| Zero-touch first boot | Implemented | **Not achieved**: one hard reset required before cloud-init/SSH (30–31) |
+| Three guarded teardown applies | Yes | Unprotect 0/1/0, destroy exactly 0/0/3 (VM+disk, seed, image), guards restored in code only (36) |
+| Zero-touch first boot | Implemented | **Not achieved**: one hard reset required before cloud-init/SSH (30–31); caveat open for the user's deployment |
 | Cold boots on the rebuilt guest | Yes | 3/3 passed, SSH ~12.2–12.4 s, cloud-init ~12.7–12.8 s (34) |
 | Destroy/rebuild drill | Executed once | Full checks passed post-reset (30–32); repeat testing stopped by user |
+| Full teardown and clean-slate state | Yes | 8e1745d/6baec71/b260dda; state empty, API absence proven, final plan 3 to add (36) |
 
 ## History — NixOS route abandoned before deployment (evidence 12–19)
 
@@ -232,24 +285,32 @@ not part of the current Ansible design.
 - Proxmox deletion protection defaults to true; Terraform keeps
   `prevent_destroy = true`. After the replacement drill, the final plan was exit 0,
   live/state protection was `true`, and a `plan -destroy` was rejected (evidence 30).
+  After the teardown, both guards were restored in the code tree with no further apply;
+  the current plan is exit 2 with exactly 3 to add and 0 to destroy (evidence 36).
 - `tools/deploy-agent-dev.sh` refuses any plan containing deletes or replacements and
   never passes `-replace`; the destructive three-apply replacement remains a separate,
   manually reviewed workflow.
 - The legacy cloud-init `ignore_changes` exception is retained. On the rebuilt VM only
   `ide3` exists (`ide2` absent), so the exception is inert there (evidence 30).
 - State: `terraform/terraform.tfstate` plus backup, mode 0600, Git-ignored. Local backend,
-  no locking; concurrent applies are unsafe.
+  no locking; concurrent applies are unsafe. Current state is empty: `serial=23`,
+  `resources=[]` (evidence 36).
 - `secrets/private/` is Git-ignored and is the only copy of the age identity and active
-  SSH private key. The user backs it up separately.
-- Guard commits: `100678d` (unprotect), `c648fd1` (allow replacement), `a82f626`
-  (reprotect). Final tree matches `173834d`; local HEAD is `ansible-agent-dev`.
+  SSH private key. The user backs it up separately. It survived the teardown unchanged
+  (age key still 0600).
+- Guard commits, replacement drill: `100678d` (unprotect), `c648fd1` (allow replacement),
+  `a82f626` (reprotect). Guard commits, teardown: `8e1745d` (unprotect), `6baec71`
+  (allow destroy), `b260dda` (restore guards in code only). The final tree of the
+  teardown equals `d447e3d`; local HEAD is `ansible-agent-dev`.
 
 ## Open follow-ups
 
-- Eliminate or explain the intermittent fresh-first-boot stall (evidence 31), then repeat
-  a genuinely zero-touch rebuild acceptance. A hard reset was required once; full
-  rebuildability is functionally shown but not zero-touch. The user stopped further
-  rebuild testing.
+- Execute the clean-slate deployment from `README.md` section 4 (the state is empty and
+  awaits the user's run), then complete a genuinely zero-touch first-boot acceptance.
+  If SSH times out, stop and diagnose from the console/evidence instead of re-applying.
+- Eliminate or explain the intermittent fresh-first-boot stall (evidence 31). A hard
+  reset was once required; the implementation is functionally shown but the first boot
+  is not zero-touch. The user stopped further rebuild testing.
 - Test T3 desktop pairing. No pairing token has been minted.
 - Run a real idle soak if screen-lock behaviour under long idling must be proven; none was
   run.
@@ -299,3 +360,11 @@ not part of the current Ansible design.
   stall, no storage fault, NVMe SMART PASSED, no AIO change justified.
 - `34-cold-boots.log` — 3/3 cold boots passed, SSH ~12.2–12.4 s, cloud-init
   ~12.7–12.8 s, new boot IDs, zero failed units.
+- `35-full-teardown-plan.txt`, `35-pre-teardown-terraform.tfstate`,
+  `35-teardown-plan.log` — the approved 3-destroy plan and the pre-teardown state
+  snapshot.
+- `36-full-teardown.log` — three guarded applies (unprotect `0/1/0`, destroy exactly
+  `0/0/3` for VM 100+disk, seed ISO and cached image, guards restored in code only);
+  state `serial=23`, `resources=[]`; read-only API proof that VM 100, the ISO and the
+  import volume are absent; final plan exit 2 with exactly 3 to add; final tree
+  identical to `d447e3d`; 0 secret matches.

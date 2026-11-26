@@ -1,12 +1,18 @@
 # agent-dev design: Debian 13 + Ansible
 
-Status: selected design, implemented and live-verified on branch `ansible-agent-dev`.
-The current `agent-dev` VM runs the standard kernel only, XFCE/X11 with observed input and
-a real screenshot, T3 and OpenCode, a working provider request and key-only SSH with no
-root login. A guarded from-scratch replacement was executed once and the rebuilt guest
-passed full acceptance **after one hard Proxmox reset** on its first boot. Three later cold
-boots passed, but a genuinely zero-touch rebuild is still unproven. `README.md` holds the
-operator runbook and `STATUS.md` holds evidence.
+Status: selected design, implemented and functionally verified earlier on branch
+`ansible-agent-dev`. On that guest the standard kernel ran alone, XFCE/X11 showed observed
+input and a real screenshot, T3 and OpenCode ran, a provider request succeeded and SSH was
+key-only with no root login. A guarded from-scratch replacement was executed once and the
+rebuilt guest passed full acceptance **after one hard Proxmox reset** on its first boot.
+Three later cold boots passed, but a genuinely zero-touch first boot is still unproven.
+
+The stack is **not deployed now**: at the user's request VM 100 and its disk, the seed ISO
+and the cached image were destroyed (evidence 35–36), Terraform state holds zero resources,
+and the guards are restored in code. The evidence proves the design and code; it is not
+proof of current running services. `README.md` section 4 is the clean-slate deployment
+runbook the user follows from the empty state, `STATUS.md` holds evidence, and that
+deployment is the next real test of the first-boot caveat.
 
 ## 1. Goal and shape
 
@@ -42,13 +48,25 @@ The provider `wait_for_ip` is disabled because it cannot be combined with CIDRs 
 completion, cloud-init schema validation and an active QEMU guest agent. This produces one
 apply plus a readiness step, not two provider phases.
 
-This path was executed for the in-place change under approval (evidence 22). A fresh start
-is not the same operation: it replaces the protected VM and needs the separate, approved
+On today's empty state the plan is exactly `3 to add, 0 to change, 0 to destroy`
+(image, seed, VM), so the user's deployment is a single reviewed apply followed by
+readiness and Ansible: `README.md` section 4. That is ordinary creation, not the
+destructive replacement workflow. `--replace-host-key` is used once because a new VM mints
+a new host key.
+
+This path was executed for the in-place change under approval (evidence 22). A replacement
+is not the same operation: it destroys the protected VM and needs the separate, approved
 three-apply workflow with the exact `-replace` target. That exercise was executed once
 (evidence 30): unprotect `0/1/0`, replace `1/0/1` (only VM 100), reprotect `0/1/0`, final
 plan 0, protection `true`, destroy plan rejected. The first boot then stalled before
 cloud-init/SSH and needed one hard reset (evidence 31); acceptance passed after that
-(evidence 32). Zero-touch rebuild therefore remains an open caveat.
+(evidence 32). Zero-touch first boot therefore remains an open caveat.
+
+Finally the user approved deleting the entire stack (evidence 35–36): `8e1745d` unprotect
+`0/1/0`, `6baec71` allow destroy `0/0/3` for exactly VM 100+disk, seed ISO and cached
+image, and `b260dda` restore both guards in code only with no final apply. State is empty
+(`resources=[]`, serial 23), a read-only API check proved every volume absent, and the
+final plan is the expected `3 to add`. Code is file-identical to the pre-teardown tree.
 
 ## 3. Image and NoCloud seed
 
@@ -148,11 +166,14 @@ Back up `secrets/private/` offline. It is the only recovery root and is not in G
 - Proxmox protection and `prevent_destroy` remain enabled. A destructive replacement is a
   separate, explicitly reviewed three-apply workflow and is not part of the unified script.
 - A plan is not an apply. Pressing `--apply` is the user review checkpoint. One
-  non-destructive in-place apply occurred under approval (evidence 22), and one reviewed
-  three-apply replacement with guards restored occurred later (evidence 30). The final plan
-  was exit 0, protection was `true`, and a `plan -destroy` was rejected. No further
-  replacement is authorized by this document.
-- State is local and Git-ignored; concurrent applies are unsafe.
+  non-destructive in-place apply occurred under approval (evidence 22), one reviewed
+  three-apply replacement with guards restored occurred later (evidence 30), and one
+  user-approved three-apply teardown with guards restored in code occurred last
+  (evidence 36). No resource exists now, and no further replacement or destruction is
+  authorized by this document; the user performs the clean-slate deployment from
+  `README.md` section 4.
+- State is local and Git-ignored; concurrent applies are unsafe. It is currently empty
+  (`resources=[]`, serial 23).
 
 ## 8. Verification and acceptance
 
@@ -161,7 +182,9 @@ artifact hashes, seed construction/verification, inventory parsing, playbook syn
 shell checks and Python compilation. Evidence 21 recorded the pre-apply plan of `1 to add,
 1 to change, 0 to destroy`.
 
-The guest is live-verified across evidence 22–29 and the rebuilt guest across 30–34:
+The guest was live-verified across evidence 22–29 and the rebuilt guest across 30–34.
+These are historical results: the guest was destroyed afterwards (35–36), so they prove
+the code, not current services.
 
 1. cloud-init status `done`, schema valid, seed consumed on boot.
 2. `qemu-guest-agent` active.
@@ -182,9 +205,16 @@ failed=0` then `ok=46 changed=0 failed=0`; `verify.yml` was `ok=19 changed=0 fai
 returned `PROVIDER_OK`; final plan 0; host logs were idle with no storage fault; 3/3 later
 cold boots passed (~12–13 s).
 
+Teardown results (evidence 35–36): three guarded applies (`0/1/0`, `0/0/3`, guards
+restored in code only), empty state (`resources=[]`, serial 23), read-only API proof that
+VM 100, the seed ISO and the cached image are gone, and a final plan of exactly
+`3 to add, 0 to change, 0 to destroy`.
+
 Still open: a **zero-touch** first boot. The executed rebuild needed a reset, and that
-intermittent stall is not fixed; the user stopped further rebuild testing. T3 desktop
-pairing is untested and no pairing token has been minted; no 10-minute idle soak was run.
+intermittent stall is not fixed; the user stopped further rebuild testing, so the upcoming
+clean-slate deployment is the next honest test. If SSH times out there, the operator should
+stop and diagnose from the console and evidence instead of re-applying. T3 desktop pairing
+is untested and no pairing token has been minted; no 10-minute idle soak was run.
 
 ## 9. Rejected alternatives
 

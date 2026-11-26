@@ -1,13 +1,20 @@
 # Proxmox Infrastructure Specification
 
-Status: this file specifies the **intended target**. The implementation is live on the
-current `agent-dev` VM: standard kernel only, XFCE/X11 with observed input and a real
-screenshot, T3 and OpenCode running, provider request answered, SSH key-only with no
-root login, idempotent Ansible convergence, zero failed units and a clean Terraform plan
-(evidence 22–34). A guarded from-scratch replacement was executed once: unprotect,
-replace with the exact `-replace` target, reprotect, then full acceptance. It passed
-**after one hard Proxmox reset** on the first boot. Three later cold boots passed, but a
-genuinely zero-touch rebuild is still not proven, so that acceptance gate remains open.
+Status: this file specifies the **intended target**. The implementation was functionally
+verified on a real `agent-dev` guest: standard kernel only, XFCE/X11 with observed input
+and a real screenshot, T3 and OpenCode running, provider request answered, SSH key-only
+with no root login, idempotent Ansible convergence, zero failed units and a clean
+Terraform plan (evidence 22–34). A guarded from-scratch replacement was executed once:
+unprotect, replace with the exact `-replace` target, reprotect, then full acceptance. It
+passed **after one hard Proxmox reset** on the first boot.
+
+The stack is **not deployed right now**. At the user's request it was fully torn down
+(evidence 35–36): VM 100 and its disk, the seed ISO and the cached image were destroyed,
+state holds zero resources, and the guards are restored in code. That evidence proves the
+code; it does not prove current running services. Deployment is left to the user from the
+empty state (`README.md` section 4). Three later cold boots passed on the previous guest,
+but a genuinely zero-touch first boot is still not proven, so that acceptance gate remains
+open for the user's deployment.
 
 History: a NixOS route was abandoned before deployment after intermittent desktop
 read/hash failures (evidence 12–19). No NixOS image or runtime was delivered. That route
@@ -23,15 +30,15 @@ through `tools/terraform`, which injects the SOPS-managed provider environment.
 
 | Area | Intended target | Current implementation |
 | --- | --- | --- |
-| Proxmox resources | Pinned Debian image, API-only seed ISO, one protected VM, declared in `terraform/` | Applied in place (22); plan exit 0 (24); guarded replacement executed once with guards restored (30) |
-| Guest OS | Debian 13 genericcloud plus Ansible-managed configuration, standard kernel | Running standard kernel `6.12.118+deb13-amd64` only (28, 32) |
-| Bootstrap | One NoCloud CIDATA ISO on `ide3`; no `initialization {}`, snippets or provider SSH | Seed consumed on boot (22, 32); fresh VM has `ide3` only, `ide2` absent (30); first fresh boot needed one hard reset (31) |
-| Post-boot configuration | Ansible owns packages, files, users and services | Converged twice in place (23–29); rebuilt guest `ok=54 changed=33` then `ok=46 changed=0` (32) |
-| Default tools | XFCE on X11, LightDM autologin, OpenCode 2.4.1, T3 0.1.12 on loopback | Running; screenshot, input, provider request verified (28, 29, 32) |
-| SSH | Key-only `agent`, no root login | Enforced by sshd drop-in; root probe denied (25, 32) |
-| Secrets | One SOPS ciphertext, controller-only decryption, one delivered key | Verified; secret scans 0 hits |
-| Terraform backend | Local backend for now; remote backend/locking deferred | Local Git-ignored state |
-| Zero-touch rebuild | First boot reaches cloud-init/SSH without manual intervention | **Not achieved**: one hard reset required (30–31); 3/3 later cold boots passed (34) |
+| Deployed resources | Pinned Debian image, API-only seed ISO, one protected VM, declared in `terraform/` | **Intentionally none**: state `resources=[]`, serial 23; plan exit 2 with exactly 3 to add (36). Earlier in-place apply (22), plan exit 0 (24) and guarded replacement (30) prove the code |
+| Guest OS | Debian 13 genericcloud plus Ansible-managed configuration, standard kernel | **No guest running**; previously verified on standard kernel `6.12.118+deb13-amd64` only (28, 32) |
+| Bootstrap | One NoCloud CIDATA ISO on `ide3`; no `initialization {}`, snippets or provider SSH | Seed previously consumed on boot (22, 32); fresh VM had `ide3` only, `ide2` absent (30); first fresh boot needed one hard reset (31); the ISO is now destroyed with the stack (36) |
+| Post-boot configuration | Ansible owns packages, files, users and services | Previously converged twice in place (23–29); rebuilt guest `ok=54 changed=33` then `ok=46 changed=0` (32). Nothing to converge until the user deploys |
+| Default tools | XFCE on X11, LightDM autologin, OpenCode 2.4.1, T3 0.1.12 on loopback | Previously verified, not currently running: screenshot, input, provider request (28, 29, 32) |
+| SSH | Key-only `agent`, no root login | Enforced by sshd drop-in; root probe previously denied (25, 32); no listener now because there is no VM |
+| Secrets | One SOPS ciphertext, controller-only decryption, one delivered key | Verified; secret scans 0 hits; `secrets/private/` preserved through the teardown (36) |
+| Terraform backend | Local backend for now; remote backend/locking deferred | Local Git-ignored state, currently empty |
+| Zero-touch rebuild | First boot reaches cloud-init/SSH without manual intervention | **Not achieved**: one hard reset required (30–31); 3/3 later cold boots passed (34); the gate applies to the user's upcoming deployment |
 | Any other VM | Distribution choice deferred | None |
 
 ## Ownership split
@@ -54,8 +61,9 @@ Python and SSH; neither Ansible nor SOPS is installed on the VM or Proxmox.
 - Seed: `tools/make-cloud-init-seed.py` renders `cloud-init/user-data` with the public key
   from `inventory/agent-dev.pub`, builds an ISO with project-local `pycdlib`, volume ID
   `CIDATA`, and verifies volume ID, Joliet/Rock Ridge names and file contents by
-  reopening it. The uploaded seed was consumed on the VM's boot: cloud-init status `done`,
-  schema valid (evidence 22).
+  reopening it. On the previous guest the uploaded seed was consumed on boot: cloud-init
+  status `done`, schema valid (evidence 22). The built artifact is regenerated by
+  `tools/bootstrap-tools.sh`; it is not currently uploaded because the stack is empty.
 - Attachment: `proxmox_virtual_environment_file` uploads the ISO over the API; the VM
   attaches it as `ide3`. There is no `initialization {}` block, no Proxmox snippets
   datastore and no provider SSH connection. A pre-existing legacy `ide2` cloud-init drive
@@ -96,6 +104,26 @@ A guarded from-scratch replacement was executed once:
 - **Conclusion.** Functional rebuild is demonstrated, but **zero-touch rebuild acceptance
   remains open** because the first boot required a reset. The user stopped further rebuild
   testing; the stall is not fixed or excused.
+
+## Approved full teardown (evidence 35–36)
+
+After that verification the user approved deleting the whole stack, so the intended target
+is currently **not deployed**. This was a deliberate clean slate, not a failure:
+
+- **Three guarded applies**, each from a saved and inspected plan, with the same guard
+  pattern as a replacement: `8e1745d` unprotect (`0/1/0`), `6baec71` allow destroy
+  (`0/0/3`), `b260dda` restore both guards in code only, **not applied**.
+- **Exactly three destroys**: VM 100 with its disk, the NoCloud seed ISO and the cached
+  Debian image. No host, storage, network, authentication, secrets or tool change.
+- **Empty state proven**: `state list` returned nothing, `serial=23`, `resources=[]`; a
+  read-only API check showed no VM 100, no `iso`/`import` volumes on `local` and no guest
+  disks on `local-lvm`. Host storage configuration was unchanged.
+- **Final plan**: exit 2 with exactly `3 to add, 0 to change, 0 to destroy` — the
+  expected first plan for the user's deployment.
+- **Final code**: file-identical to `d447e3d`; secret scan 0 matches.
+
+Consequence: acceptance below is split into what the code has already demonstrated and
+what can only be re-earned on the user's fresh deployment.
 
 ## Controller toolchain
 
@@ -285,7 +313,10 @@ suppression (evidence 24).
 
 ### After an approved apply
 
-Passed in place (evidence 22–29) and on the rebuilt guest after the reset (evidence 32):
+These were passed in place (evidence 22–29) and on the rebuilt guest after the reset
+(evidence 32). With the stack now intentionally destroyed (evidence 36), they are
+**historical proof of the code, not current state**; they apply again only once the user
+has deployed from the empty state:
 
 - The VM exists with approved resources, deletion protection enabled, and a follow-up
   plan reports no drift (evidence 24, 30).
@@ -298,10 +329,12 @@ Passed in place (evidence 22–29) and on the rebuilt guest after the reset (evi
 
 ### Zero-touch rebuild gate
 
-A rebuild is only accepted when the first boot reaches cloud-init `done`, SSH and the
-guest agent **without manual intervention**. This gate is **open**: the executed first
-boot required one hard reset (evidence 30–31). Three later cold boots passed (34), but
-they do not prove a fresh first boot and the user stopped further testing.
+A first boot is only accepted when it reaches cloud-init `done`, SSH and the guest agent
+**without manual intervention**. This gate is **open**: the executed first boot required
+one hard reset (evidence 30–31). Three later cold boots passed (34), but they do not prove
+a fresh first boot. The upcoming user deployment from the empty state is the next honest
+test of this gate; if SSH times out, the operator must stop and diagnose rather than
+re-applying or destroying.
 
 ### Runtime acceptance
 
@@ -309,14 +342,17 @@ Every check in the README verification section must pass on a real guest: cloud-
 status/schema, guest agent, Ansible idempotency, XFCE session, observed input and non-blank
 screenshot, T3 loopback/policy, an OpenCode provider-authenticated minimal request, zero
 failed services, and then the same checks after a rebuild. The runtime checks passed on the
-rebuilt guest after the reset (32), including GUI and provider. The remaining gate is the
-zero-touch first boot above. Static checks alone are never sufficient.
+previously rebuilt guest after the reset (32), including GUI and provider; they cannot be
+satisfied now because no guest exists. The remaining gates are the user's fresh deployment
+and the zero-touch first boot above. Static checks alone are never sufficient.
 
 ## Operational boundary
 
 The agent may inspect and plan autonomously. Initial applies, replacement, destruction,
 host power/networking, authentication/permissions, deletion protection and state
 migration require user review. A plan is not an apply. One non-destructive in-place apply
-occurred under approval (evidence 22), and one reviewed three-apply replacement with the
-guards restored occurred later (evidence 30). The user stopped further rebuild testing; no
-additional replacement is authorized by this document.
+occurred under approval (evidence 22), one reviewed three-apply replacement with the guards
+restored occurred later (evidence 30), and one user-approved three-apply full teardown with
+the guards restored in code occurred last (evidence 36). No current resource exists, and no
+further replacement or destruction is authorized by this document. Deployment of the empty
+state is the user's operation, following `README.md` section 4.
