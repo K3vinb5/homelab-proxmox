@@ -127,7 +127,7 @@ resource "proxmox_virtual_environment_vm" "agent_dev" {
   on_boot = true
 
   lifecycle {
-    prevent_destroy = false
+    prevent_destroy = true
 
     # Temporary, source-linked workaround for a bpg/proxmox 0.123.1 legacy cloud-init readback
     # bug: the read path unconditionally reimports any pre-existing `vm-<id>-cloudinit` drive
