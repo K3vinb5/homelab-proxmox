@@ -1,73 +1,354 @@
 ---
-# Later GUI smoke test: launch a terminal on the LightDM-autologin XFCE session,
-# observe it with xdotool, and capture a maim screenshot back to build/.
-# Not run during static implementation; execute only after the guest is converged:
+# Runtime GUI acceptance test for agent-dev. This is NOT a read-only playbook: it opens
+# one xfce4-terminal window on the real LightDM/XFCE console session, synthesizes keyboard
+# input into it with xdotool, captures the real screen with maim, fetches that screenshot to
+# the controller, then types `exit` and confirms the window disappeared.
+#
+# It never restarts LightDM: the converged guest masks the light-locker XDG autostart entry,
+# so the unattended agent desktop stays unlocked and an active agent X11 session must already
+# be live. If it is not, the failure is in the guest configuration and the fix is a converge
+# of ansible/playbooks/agent-dev.yml, whose idempotent handler restarts LightDM once.
+#
+# Run only after the guest is converged:
 #   ANSIBLE_PLAYBOOK=ansible/playbooks/verify-gui.yml tools/ansible.sh
-- name: Verify the XFCE desktop can launch and screenshot a terminal
+- name: Verify the XFCE desktop accepts synthesized input and can be screenshotted
   hosts: agent-dev
   become: true
   gather_facts: true
 
   vars:
-    gui_title: agent-dev-verify
-    gui_screenshot: /tmp/agent-dev-gui.png
+    gui_title: HOMELAB_GUI_PROOF
+    gui_guest_screenshot: /tmp/agent-dev-xfce-proof.png
+    gui_evidence_screenshot: /tmp/opencode/homelab-proxmox-evidence/29-xfce-unlocked.png
+    gui_wait_retries: 30
+    gui_wait_delay: 5
+    # Filled in from facts below, so every GUI command runs as agent with the values of
+    # the live session (never root's environment and never an Xvfb display).
+    gui_session_env:
+      DISPLAY: "{{ gui_display }}"
+      XAUTHORITY: "{{ gui_xauthority }}"
+      DBUS_SESSION_BUS_ADDRESS: "{{ gui_dbus_address }}"
+      HOME: /home/agent
 
   tasks:
-    - name: Launch an XFCE terminal on the autologin session
+    - name: Read whether seat0 is showing the agent's active X11 console session
+      ansible.builtin.shell: |
+        set -eu
+        active=inactive
+        for sid in $(loginctl list-sessions --no-legend | awk '$3 == "agent" {print $1}'); do
+          if [ "$(loginctl show-session "$sid" -p Type --value)" = "x11" ] \
+             && [ "$(loginctl show-session "$sid" -p Active --value)" = "yes" ]; then
+            active=active
+          fi
+        done
+        printf 'console_session=%s\n' "$active"
+      register: agent_console_state
+      changed_when: false
+
+    - name: Require the active agent XFCE console session to already be live
+      # No recovery here: restarting the display manager from a test hides guest
+      # misconfiguration and would race the session that is being asserted.
+      ansible.builtin.assert:
+        that:
+          - "'console_session=active' in agent_console_state.stdout"
+        fail_msg: >-
+          seat0 is not showing an active agent X11 session ({{ agent_console_state.stdout }}).
+          Converge ansible/playbooks/agent-dev.yml so its idempotent LightDM handler starts
+          the autologin session, then re-run this playbook.
+        quiet: true
+
+    - name: Read any light-locker process running as agent
       ansible.builtin.command:
         argv:
-          - xfce4-terminal
-          - --disable-server
-          - --title
-          - "{{ gui_title }}"
-          - --command
-          - "bash -lc 'echo AGENT_DEV_GUI_OK; sleep 60'"
-      become_user: agent
+          - pgrep
+          - -u
+          - agent
+          - -x
+          - light-locker
+      register: light_locker_process
+      changed_when: false
+      failed_when: false
+
+    - name: Require the idle screen lock to be absent from the agent session
+      ansible.builtin.assert:
+        that:
+          - light_locker_process.rc != 0
+        fail_msg: >-
+          light-locker is running as agent (pids
+          {{ light_locker_process.stdout_lines | default([]) }}); the unattended desktop must
+          not lock. Converge ansible/playbooks/agent-dev.yml so
+          ~/.config/autostart/light-locker.desktop (Hidden=true) is applied.
+        quiet: true
+
+    - name: Wait for logind to mark seat0 graphical (DRM/KMS seat)
+      ansible.builtin.command: loginctl show-seat seat0 -p CanGraphical
+      register: seat_can_graphical
+      until: "'CanGraphical=yes' in seat_can_graphical.stdout"
+      retries: "{{ gui_wait_retries }}"
+      delay: "{{ gui_wait_delay }}"
+      changed_when: false
+      failed_when: false
+
+    # The seat gate is the root condition: without a DRM/KMS card logind never marks the
+    # seat graphical and no X server can start, so fail here with that value instead of
+    # waiting for the downstream socket and session.
+    - name: Require the graphical seat before waiting for X
+      ansible.builtin.assert:
+        that:
+          - "'CanGraphical=yes' in seat_can_graphical.stdout"
+        fail_msg: >-
+          seat0 never became graphical ({{ seat_can_graphical.stdout }}); no X server or
+          XFCE session can exist without a KMS display device.
+        quiet: true
+
+    - name: Wait for the Xorg :0 socket
+      ansible.builtin.stat:
+        path: /tmp/.X11-unix/X0
+      register: xorg_socket
+      until: xorg_socket.stat.exists
+      retries: 12
+      delay: "{{ gui_wait_delay }}"
+
+    - name: Wait for the agent XFCE session process
+      ansible.builtin.command:
+        argv:
+          - pgrep
+          - -u
+          - agent
+          - -x
+          - xfce4-session
+      register: xfce_session
+      until: xfce_session.rc == 0
+      retries: 12
+      delay: "{{ gui_wait_delay }}"
+      changed_when: false
+
+    - name: Require an X server and an XFCE session
+      ansible.builtin.assert:
+        that:
+          - xorg_socket.stat.exists
+          - xfce_session.stdout_lines | length > 0
+        fail_msg: >-
+          No usable graphical session: /tmp/.X11-unix/X0
+          exists={{ xorg_socket.stat.exists }},
+          xfce4-session pids={{ xfce_session.stdout_lines | default([]) }}.
+        quiet: true
+
+    - name: Read the environment of the live agent XFCE session
+      ansible.builtin.shell: |
+        set -eu
+        pid=$(pgrep -u agent -x xfce4-session | head -n1)
+        session_env=$(tr '\0' '\n' < "/proc/${pid}/environ")
+        for name in DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS; do
+          printf '%s=%s\n' "$name" \
+            "$(printf '%s\n' "$session_env" | sed -n "s/^${name}=//p" | head -n1)"
+        done
+      register: session_env_raw
+      changed_when: false
+
+    - name: Extract the session display, X authority and bus address
+      ansible.builtin.set_fact:
+        gui_display: >-
+          {{ (session_env_raw.stdout_lines | select('match', '^DISPLAY=') | first).split('=', 1)[1] }}
+        gui_xauthority: >-
+          {{ (session_env_raw.stdout_lines | select('match', '^XAUTHORITY=') | first).split('=', 1)[1] }}
+        gui_dbus_address: >-
+          {{ (session_env_raw.stdout_lines | select('match', '^DBUS_SESSION_BUS_ADDRESS=') | first).split('=', 1)[1] }}
+
+    - name: Fall back to the agent X authority file when the session does not set one
+      ansible.builtin.set_fact:
+        gui_xauthority: "{{ (gui_xauthority | length > 0) | ternary(gui_xauthority, '/home/agent/.Xauthority') }}"
+
+    - name: Stat the session X authority file
+      ansible.builtin.stat:
+        path: "{{ gui_xauthority }}"
+      register: xauthority_file
+
+    - name: Require a real :N display and a readable X authority file
+      ansible.builtin.assert:
+        that:
+          - gui_display is match('^:[0-9]+$')
+          - xauthority_file.stat.exists
+          - xauthority_file.stat.readable
+        fail_msg: >-
+          Session display unusable: DISPLAY={{ gui_display }}
+          XAUTHORITY={{ gui_xauthority }} exists={{ xauthority_file.stat.exists }}.
+        quiet: true
+
+    - name: Report the observed session environment
+      ansible.builtin.debug:
+        msg:
+          seat0: "{{ seat_can_graphical.stdout }}"
+          xorg_socket: /tmp/.X11-unix/X0
+          xfce4_session_pids: "{{ xfce_session.stdout_lines }}"
+          light_locker_running: "{{ light_locker_process.rc == 0 }}"
+          display: "{{ gui_display }}"
+          xauthority: "{{ gui_xauthority }}"
+          dbus_session_bus_address: "{{ gui_dbus_address }}"
+
+    - name: Launch a fresh proof terminal on the real console session
+      # xfce4-terminal without a terminal server stays in the foreground, so detach it;
+      # the window, not the process, is the thing under test.
+      ansible.builtin.shell: |
+        set -eu
+        nohup xfce4-terminal --disable-server --title "{{ gui_title }}" \
+          --command "bash --noprofile --norc" >/dev/null 2>&1 &
       become: true
-      environment:
-        DISPLAY: ":0"
+      become_user: agent
+      environment: "{{ gui_session_env }}"
       changed_when: false
 
-    - name: Give the window time to map
-      ansible.builtin.command:
-        argv:
-          - sleep
-          - "3"
-      changed_when: false
-
-    - name: Observe the terminal window with xdotool
+    - name: Wait for the proof window to map
       ansible.builtin.command:
         argv:
           - xdotool
           - search
           - --name
-          - "{{ gui_title }}"
-      become_user: agent
+          - "^{{ gui_title }}$"
       become: true
-      environment:
-        DISPLAY: ":0"
-      register: window_search
+      become_user: agent
+      environment: "{{ gui_session_env }}"
+      register: window_before
+      until: window_before.rc == 0
+      retries: 20
+      delay: 2
       changed_when: false
-      failed_when: window_search.stdout_lines | length == 0
 
-    - name: Report the observed window id
-      ansible.builtin.debug:
-        msg: "window ids: {{ window_search.stdout_lines }}"
+    - name: Focus the proof window and type a harmless printf command
+      ansible.builtin.shell: |
+        set -eu
+        wid=$(xdotool search --name "^{{ gui_title }}$" | head -n1)
+        xdotool windowactivate --sync "$wid"
+        xdotool windowfocus --sync "$wid"
+        sleep 1
+        xdotool type --clearmodifiers --delay 60 "printf 'GUI_INPUT_OK\n'"
+        xdotool key --clearmodifiers Return
+        sleep 2
+      become: true
+      become_user: agent
+      environment: "{{ gui_session_env }}"
+      changed_when: false
 
-    - name: Capture a screenshot with maim
+    - name: Capture the real console screen with maim
       ansible.builtin.command:
         argv:
           - maim
-          - "{{ gui_screenshot }}"
-      become_user: agent
+          - "{{ gui_guest_screenshot }}"
       become: true
-      environment:
-        DISPLAY: ":0"
+      become_user: agent
+      environment: "{{ gui_session_env }}"
       changed_when: false
 
-    - name: Fetch the screenshot back to the controller
+    - name: Stat the guest screenshot
+      ansible.builtin.stat:
+        path: "{{ gui_guest_screenshot }}"
+      register: guest_screenshot
+
+    - name: Read the guest screenshot image metadata
+      ansible.builtin.command:
+        argv:
+          - file
+          - -b
+          - "{{ gui_guest_screenshot }}"
+      register: guest_screenshot_format
+      changed_when: false
+      failed_when: false
+
+    - name: Require a non-empty PNG screenshot
+      ansible.builtin.assert:
+        that:
+          - guest_screenshot.stat.exists
+          # A uniform 1280x800 PNG compresses to ~1.5 kB; a real desktop is far larger.
+          # Blankness/colour statistics are measured on the controller during inspection.
+          - guest_screenshot.stat.size > 2000
+          - "'PNG image data' in guest_screenshot_format.stdout"
+        fail_msg: >-
+          No usable screenshot: exists={{ guest_screenshot.stat.exists }}
+          size={{ guest_screenshot.stat.size | default(0) }}
+          describe={{ guest_screenshot_format.stdout | default('') }}.
+        quiet: true
+
+    - name: Fetch the screenshot to controller evidence
       ansible.builtin.fetch:
-        src: "{{ gui_screenshot }}"
-        dest: "{{ playbook_dir }}/../../build/agent-dev-gui.png"
+        src: "{{ gui_guest_screenshot }}"
+        dest: "{{ gui_evidence_screenshot }}"
         flat: true
-        mode: "0644"
+        mode: "0600"
+
+    - name: Enforce mode 0600 on the local evidence copy
+      # fetch does not apply `mode` to an existing local file, so set it explicitly.
+      ansible.builtin.file:
+        path: "{{ gui_evidence_screenshot }}"
+        mode: "0600"
+      delegate_to: localhost
+      become: false
+
+    - name: Type exit in the proof terminal
+      ansible.builtin.shell: |
+        set -eu
+        wid=$(xdotool search --name "^{{ gui_title }}$" | head -n1)
+        xdotool windowactivate --sync "$wid"
+        sleep 1
+        xdotool type --clearmodifiers --delay 60 "exit"
+        xdotool key --clearmodifiers Return
+      become: true
+      become_user: agent
+      environment: "{{ gui_session_env }}"
+      changed_when: false
+
+    - name: Observe whether the proof window still exists after exit
+      ansible.builtin.command:
+        argv:
+          - xdotool
+          - search
+          - --name
+          - "^{{ gui_title }}$"
+      become: true
+      become_user: agent
+      environment: "{{ gui_session_env }}"
+      register: window_after
+      until: window_after.rc != 0
+      retries: 20
+      delay: 2
+      failed_when: false
+      changed_when: false
+
+    - name: Require observed input proof (window present before, absent after)
+      ansible.builtin.assert:
+        that:
+          - window_before.stdout_lines | length > 0
+          - window_after.rc != 0
+        fail_msg: >-
+          Input was typed but the window did not disappear: before={{ window_before.stdout_lines }},
+          after_rc={{ window_after.rc }}, after={{ window_after.stdout_lines }}.
+        quiet: true
+
+    - name: Report the observed window presence before and after input
+      ansible.builtin.debug:
+        msg:
+          window_ids_before_input: "{{ window_before.stdout_lines }}"
+          window_found_after_exit: "{{ window_after.rc == 0 }}"
+          guest_screenshot: "{{ gui_guest_screenshot }} ({{ guest_screenshot.stat.size }} bytes)"
+          evidence_screenshot: "{{ gui_evidence_screenshot }}"
+          guest_screenshot_metadata: "{{ guest_screenshot_format.stdout }}"
+
+    - name: Remove the temporary guest screenshot copy
+      ansible.builtin.file:
+        path: "{{ gui_guest_screenshot }}"
+        state: absent
+
+    - name: Terminate any leftover proof terminal process
+      # Match only the xfce4-terminal executable, never the pattern on a command line:
+      # `pkill -f` would also hit the shell running this very task.
+      ansible.builtin.shell: |
+        set -eu
+        killed=0
+        for pid in $(pgrep -u agent -x xfce4-terminal); do
+          if tr '\0' ' ' < "/proc/${pid}/cmdline" | grep -q -- "{{ gui_title }}"; then
+            kill "$pid" 2>/dev/null && killed=$((killed + 1)) || true
+          fi
+        done
+        printf 'killed=%s\n' "$killed"
+      register: leftover_terminal
+      failed_when: false
+      changed_when: leftover_terminal.stdout is not search('killed=0')

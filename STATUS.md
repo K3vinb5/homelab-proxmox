@@ -1,6 +1,6 @@
 # STATUS
 
-Last executed: 2026-11-26 (evidence 20–21). Branch `ansible-agent-dev`.
+Last executed: 2026-11-26 (evidence 20–29). Branch `ansible-agent-dev`.
 Machine: desktop → Proxmox VE 9.2.41 `pve` at `https://192.168.1.210:8006/`.
 
 Current target: one Debian 13 `agent-dev` guest managed by Terraform for infrastructure,
@@ -8,9 +8,12 @@ an API-only NoCloud seed for first boot, and Ansible for packages, files and ser
 OpenCode `2.4.1` and T3 `0.1.12` are required default tools; XFCE on X11 is the mandatory
 graphical sandbox; SOPS + age is the single secret source.
 
-**No valid runtime deployment exists.** The design is implemented and statically checked;
-no apply, boot, Ansible run or service start has happened for it. The acceptance checklist
-in `README.md` is entirely open.
+**The current in-place VM is deployed and live-verified.** Standard kernel only, XFCE/X11
+with observed input and a real screenshot, T3 and OpenCode running, provider request
+answered, SSH key-only with no root login, idempotent Ansible, zero failed units, clean
+Terraform plan. **Full rebuildability is NOT proven:** no from-scratch replacement has
+been executed. That remains a separately approved three-apply protected replacement, and
+the destroy/rebuild acceptance gate is still open.
 
 ## 2026-11-26 — Static implementation checks pass (evidence 20)
 
@@ -37,7 +40,7 @@ Twenty checks passed, with no Proxmox change and no secret value printed:
 
 These are static checks only. They do not prove a boot, a service, a GUI or idempotency.
 
-## 2026-11-26 — Terraform plan, never applied (evidence 21)
+## 2026-11-26 — Terraform plan before the in-place apply (evidence 21)
 
 With the current local state, `terraform plan -detailed-exitcode` exited 2 with exactly:
 
@@ -52,24 +55,84 @@ Plan: 1 to add, 1 to change, 0 to destroy.
   change.
 - No destroy, no replacement, no secret value in the plan.
 
-The plan is not an apply. No Proxmox resource was created or changed.
+At that point the plan was not an apply: no Proxmox resource had been created or changed.
+It was applied under approval afterwards as evidence 22.
+
+## 2026-11-26 — Approved apply and first convergence (evidence 22–23)
+
+Evidence 22: the approved apply was exactly `1 to add, 1 to change, 0 to destroy` (seed
+ISO add plus one in-place VM change), no destroy and no disk change. A resumed second
+in-place convergence also planned `0/1/0`. The new CIDATA seed was consumed on this
+existing VM's boot: `cloud-init status` done, schema valid, `qemu-guest-agent` active.
+The first Ansible attempt failed at a missing OpenCode destination; that attempt is not a
+success.
+
+Evidence 23: added the missing `/opt/opencode-2.4.1` directory. Ansible then reported
+`ok=33 changed=12 failed=0`, and the second run `ok=30 changed=0 failed=0`. T3 and OpenCode
+versions and the T3 listener were active. Verification then found the root SSH key login
+gap.
+
+## 2026-11-26 — Legacy cloud-init drive workaround (evidence 24)
+
+`bpg/proxmox` `0.123.1` cannot delete the pre-existing legacy `ide2` cloud-init drive and
+re-imports it on read. `terraform/main.tf` now has `ignore_changes = [description,
+initialization]` with a source-commented temporary exception: the `ide3` seed remains
+authoritative, the legacy drive is unused, and a fresh rebuild has only `ide3` so the
+exception is inert. Terraform plan exit 0 with no changes. No `ide2` removal and no reboot
+workaround were performed.
+
+## 2026-11-26 — SSH hardening (evidence 25)
+
+Ansible manages `/etc/ssh/sshd_config.d/00-agent.conf` with `PasswordAuthentication no`,
+`KbdInteractiveAuthentication no`, `PermitRootLogin no`. Effective `sshd -T` verified, a
+root probe was denied, and the agent key works. Full verify `ok=19 failed=0`; second run
+`changed=0`; zero failed units.
+
+## 2026-11-26 — GUI, single kernel, unlocked desktop (evidence 26–29)
+
+Evidence 26: the GUI first failed because the cloud kernel had no QEMU bochs/KMS driver; no
+fake screenshot was made. T3 loopback worked and a real Neuralwatt request returned exact
+`PROVIDER_OK`. Evidence 27: the standard kernel was installed but GRUB still selected the
+cloud kernel, so the GUI remained unproven at that point.
+
+Evidence 28: the playbook preflights the standard kernel (VirtIO, bochs, initramfs),
+installs `linux-image-amd64`, and removes only `linux-image-cloud-amd64` plus the actual
+installed cloud image package, with no custom GRUB config. One package-triggered reboot.
+Run 1 `ok=44 changed=2 failed=0`; run 2 `ok=42 changed=0 failed=0` with no reboot. Running
+kernel `6.12.118+deb13-amd64`, single kernel, bochs/dev-dri/seat/Xorg/XFCE active. Real
+screenshot `28-xfce-session.png` (1280x800) shows `HOMELAB_GUI_PROOF` and `GUI_INPUT_OK`;
+xdotool input and window disappearance after `exit` verified.
+
+Evidence 29: per-user XDG autostart mask `light-locker.desktop` with `Hidden=true` disables
+screen locking for the unattended sandbox. LightDM restarted once when changed; the second
+run was `changed=0` with no restart, and a fresh session has no light-locker process.
+Screenshot `29-xfce-unlocked.png` proves the real desktop and input again. No 10-minute
+idle soak was run; that limitation remains.
+
+## Current full verification (evidence 25–29)
+
+Standard kernel only; XFCE/X11 active; no locker process; T3 `0.1.12` on loopback `3773`;
+OpenCode `2.4.1` with a provider request returning exact `PROVIDER_OK`; SSH key-only with
+no root login; `qemu-guest-agent` active; zero failed units; Terraform plan no changes;
+secret scans 0 hits. These corrections were not yet committed at the time of this docs
+edit.
 
 ## Verification status
 
 | Item | Implemented | Verified |
 | --- | --- | --- |
-| Terraform image/seed/VM/guards | Yes | Static checks and plan 21; never applied |
-| NoCloud seed (pycdlib, CIDATA) | Yes | Built, reopened, names/contents and SHA256 verified |
-| Ansible Debian snapshot, XFCE, LightDM, OpenCode, T3 | Yes | Syntax/lint only; never run on a guest |
-| Unified deploy and readiness scripts | Yes | `bash -n`/syntax only |
-| Secrets layout, controller lookup, key handling | Yes | `sops filestatus`, key presence, public-key match |
-| cloud-init schema/status on a booted guest | Code present | Not observed |
-| qemu-guest-agent active | Code present | Not observed |
-| Ansible first run and second `changed=0` | Code present | Not observed |
-| XFCE session, input effect, non-blank screenshot | Code present | Not observed |
-| T3 loopback listener and policy | Code present | Not observed |
-| OpenCode provider-authenticated request | Code present | Not observed |
-| Zero failed services | Code present | Not observed |
+| Terraform image/seed/VM/guards | Yes | Applied in place (22); plan exit 0 (24); no rebuild |
+| NoCloud seed (pycdlib, CIDATA) | Yes | Built, reopened and consumed on boot (22) |
+| Ansible Debian snapshot, kernel, XFCE, LightDM, OpenCode, T3 | Yes | Converged twice, `changed=0` (23–29) |
+| Unified deploy and readiness scripts | Yes | Readiness path used; replace workflow untested |
+| Secrets layout, controller lookup, key handling | Yes | `sops filestatus`, key match, secret scans 0 hits |
+| cloud-init schema/status on a booted guest | Yes | done + valid (22) |
+| qemu-guest-agent active | Yes | Active (22) |
+| Ansible first run and second `changed=0` | Yes | `ok=33 changed=12`, then `changed=0` (23); `changed=0` (28) |
+| XFCE session, input effect, non-blank screenshot | Yes | Real screenshots 28/29, window-gone proof |
+| T3 loopback listener and policy | Yes | `3773` loopback active (23) |
+| OpenCode provider-authenticated request | Yes | Exact `PROVIDER_OK` (26) |
+| Zero failed services | Yes | 0 failed units (25, 28) |
 | Destroy/rebuild drill | Procedure documented | Not performed |
 
 ## History — NixOS route abandoned before deployment (evidence 12–19)
@@ -94,18 +157,18 @@ not part of the current Ansible design.
 
 ## Open follow-ups
 
-- Run the real deploy and complete every acceptance check, including the explicit
-  destroy/rebuild drill.
-- Prove Ansible idempotency (`changed=0` on a second run).
-- Prove the XFCE session, observed input and non-blank screenshot.
-- Prove T3's loopback listener/policy and a minimal OpenCode provider-authenticated
-  request; confirm zero failed services.
+- Execute the explicit destroy/rebuild drill through the separately approved three-apply
+  protected replacement; full rebuildability is unproven until then.
+- Test T3 desktop pairing. No pairing token has been minted.
+- Run a real idle soak if screen-lock behaviour under long idling must be proven; none was
+  run.
+- Consider removing the `initialization` ignore exception once upstream can delete the
+  legacy `ide2` drive, or after a rebuild leaves only `ide3`.
 - Confirm the Huawei reservation for `192.168.1.211` / `02:ad:de:00:00:64`.
 - Remote Terraform backend and locking remain deferred.
 - Hardening remains deferred: `PROXMOX_VE_INSECURE=true`, broad token role, provider
   version floors, CI and scanners.
-- No valid runtime deployment exists yet, so this project is not rebuildable from scratch
-  in practice.
+- `secrets/private/` offline backup remains a manual operator duty.
 
 ## Evidence
 
@@ -114,5 +177,21 @@ not part of the current Ansible design.
 - `20-ansible-implementation.log` — static checks: pins, SOPS state, key relocation and
   public-key match, snapshot availability, artifact hashes, seed ISO verification,
   inventory, playbook syntax, lint and Terraform checks.
-- `21-terraform-ansible-plan.log`, `21-terraform-ansible-plan.txt` — plan and sanitized
-  plan text: 1 add, 1 in-place change, 0 destroy; no disk change or secret value.
+- `21-terraform-ansible-plan.log`, `21-terraform-ansible-plan.txt` — pre-apply plan and
+  sanitized plan text: 1 add, 1 in-place change, 0 destroy; no disk change or secret value.
+- `22-ansible-deploy.log` — approved apply and readiness: seed consumed, cloud-init
+  done/schema valid, guest agent active; first Ansible attempt failed at missing OpenCode
+  destination.
+- `23-opencode-fix-verify.log` — OpenCode directory fix, `ok=33 changed=12 failed=0` then
+  `changed=0`, versions and listener, root SSH gap found.
+- `24-cloudinit-readback-workaround.log` — legacy ide2 readback bug and documented
+  `ignore_changes` exception; plan exit 0.
+- `25-ssh-hardening-verify.log` — sshd drop-in, effective config, root probe denied, key
+  login, full verify and idempotency.
+- `26-gui-provider.log` — cloud-kernel GUI failure (no fake screenshot), T3 loopback and
+  exact `PROVIDER_OK`.
+- `27-kernel-gui-verify.log` — standard kernel installed but cloud kernel still selected.
+- `28-single-kernel-gui.log`, `28-xfce-session.png` — single kernel, real 1280x800
+  screenshot with `HOMELAB_GUI_PROOF`/`GUI_INPUT_OK`, input and window-gone proof.
+- `29-unlocked-session.log`, `29-xfce-unlocked.png` — light-locker mask, no locker process,
+  real desktop screenshot.

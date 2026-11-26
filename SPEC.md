@@ -1,11 +1,11 @@
 # Proxmox Infrastructure Specification
 
-Status: this file specifies the **intended target**. The implementation exists as static
-source on branch `ansible-agent-dev`; **nothing has been deployed or booted**. Evidence 20
-records 20 passing static checks, and evidence 21 records a plan of `1 to add, 1 to
-change, 0 to destroy` (seed ISO plus in-place VM change, no disk replacement, no secret
-values). The unified deploy path is syntax-checked only; no playbook has run against a
-guest and there is no runtime GUI, provider, idempotency or rebuild proof.
+Status: this file specifies the **intended target**. The implementation is live on the
+current in-place `agent-dev` VM: standard kernel only, XFCE/X11 with observed input and a
+real screenshot, T3 and OpenCode running, provider request answered, SSH key-only with no
+root login, idempotent Ansible convergence, zero failed units and a clean Terraform plan
+(evidence 22–29). **A from-scratch rebuild has not been executed**, so full rebuildability
+is not yet proven; the README destroy/rebuild gate remains open.
 
 History: a NixOS route was abandoned before deployment after intermittent desktop
 read/hash failures (evidence 12–19). No NixOS image or runtime was delivered. That route
@@ -21,12 +21,13 @@ through `tools/terraform`, which injects the SOPS-managed provider environment.
 
 | Area | Intended target | Current implementation |
 | --- | --- | --- |
-| Proxmox resources | Pinned Debian image, API-only seed ISO, one protected VM, declared in `terraform/` | Source on `ansible-agent-dev`; plan 21 only, never applied |
-| Guest OS | Debian 13 genericcloud plus Ansible-managed configuration | Source only; no boot of this design |
-| Bootstrap | One NoCloud CIDATA ISO on `ide3`; no `initialization {}`, snippets or provider SSH | Seed ISO generated and verified locally |
-| Post-boot configuration | Ansible owns packages, files, users and services | Playbooks lint/syntax-checked; never executed |
-| Default tools | XFCE on X11, LightDM autologin, OpenCode 2.4.1, T3 0.1.12 on loopback | Declared in playbook/files; not running |
-| Secrets | One SOPS ciphertext, controller-only decryption, one delivered key | Local static verification only |
+| Proxmox resources | Pinned Debian image, API-only seed ISO, one protected VM, declared in `terraform/` | Applied in place (22); plan exit 0 (24); no rebuild |
+| Guest OS | Debian 13 genericcloud plus Ansible-managed configuration, standard kernel | Running standard kernel `6.12.118+deb13-amd64` only (28) |
+| Bootstrap | One NoCloud CIDATA ISO on `ide3`; no `initialization {}`, snippets or provider SSH | Seed consumed on boot; legacy `ide2` drive retained/unused under a documented exception |
+| Post-boot configuration | Ansible owns packages, files, users and services | Converged twice, second run `changed=0` |
+| Default tools | XFCE on X11, LightDM autologin, OpenCode 2.4.1, T3 0.1.12 on loopback | Running; screenshot, input, provider request verified |
+| SSH | Key-only `agent`, no root login | Enforced by sshd drop-in; root probe denied (25) |
+| Secrets | One SOPS ciphertext, controller-only decryption, one delivered key | Verified; secret scans 0 hits |
 | Terraform backend | Local backend for now; remote backend/locking deferred | Local Git-ignored state |
 | Any other VM | Distribution choice deferred | None |
 
@@ -50,16 +51,18 @@ Python and SSH; neither Ansible nor SOPS is installed on the VM or Proxmox.
 - Seed: `tools/make-cloud-init-seed.py` renders `cloud-init/user-data` with the public key
   from `inventory/agent-dev.pub`, builds an ISO with project-local `pycdlib`, volume ID
   `CIDATA`, and verifies volume ID, Joliet/Rock Ridge names and file contents by
-  reopening it.
+  reopening it. The uploaded seed was consumed on the VM's boot: cloud-init status `done`,
+  schema valid (evidence 22).
 - Attachment: `proxmox_virtual_environment_file` uploads the ISO over the API; the VM
   attaches it as `ide3`. There is no `initialization {}` block, no Proxmox snippets
-  datastore and no provider SSH connection.
+  datastore and no provider SSH connection. A pre-existing legacy `ide2` cloud-init drive
+  is retained but unused under the D13 ignore exception; a fresh VM has only `ide3`.
 - Bootstrap contents: `agent` user with passwordless sudo, key-only SSH, `python3`,
   `sudo`, `qemu-guest-agent`, and a MAC-matched static `192.168.1.211/24` configuration.
 - Readiness: provider `wait_for_ip` is disabled (`disabled = true`; CIDRs cannot be set
   with it). `tools/provision-agent-dev.sh` waits for SSH, runs `cloud-init status --wait`
   and `cloud-init schema`, asserts `qemu-guest-agent`, then invokes Ansible. One apply,
-  then readiness — not two provider phases.
+  then readiness — not two provider phases. Used successfully in evidence 22.
 - `replace_triggered_by` ties whole-VM replacement to a changed image download, so an
   image swap cannot become a silent in-place disk replacement. The seed is not a
   replacement trigger because Ansible owns post-boot state.
@@ -78,15 +81,22 @@ Python and SSH; neither Ansible nor SOPS is installed on the VM or Proxmox.
 
 1. Debian 13 (trixie) from the pinned image; package archive pinned to
    snapshot.debian.org timestamp `20261124T000000Z` through a deb822 sources template.
-2. UEFI (`bios = ovmf`, `machine = q35`), Secure Boot keys not pre-enrolled.
-3. Static `192.168.1.211/24` on `vmbr0`, gateway `192.168.1.1`, DNS `1.1.1.1`, MAC
+2. **Standard Debian kernel only.** The cloud kernel ships no DRM/KMS driver for the QEMU
+   stdvga device, so logind reports the seat non-graphical and no X server starts. Ansible
+   installs `linux-image-amd64`, preflights VirtIO/bochs/initramfs, then removes the cloud
+   kernel packages. No custom GRUB config is used; with one kernel left GRUB selects it.
+3. UEFI (`bios = ovmf`, `machine = q35`), Secure Boot keys not pre-enrolled.
+4. Static `192.168.1.211/24` on `vmbr0`, gateway `192.168.1.1`, DNS `1.1.1.1`, MAC
    `02:ad:de:00:00:64`.
-4. Non-root `agent` user with sudo and the committed SSH public key; OpenSSH key-only.
-5. QEMU guest agent enabled.
-6. XFCE on X11 with LightDM autologin of `agent`, `xdotool`, `maim`, `xclip`,
-   `firefox-esr`; no KDE, VNC or RDP.
-7. OpenCode `2.4.1` and T3 `0.1.12` installed from pinned artifacts with hash checks.
-8. Deletion protection from Proxmox and Terraform.
+5. Non-root `agent` user with sudo and the committed SSH public key. OpenSSH is key-only:
+   `PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `PermitRootLogin no`,
+   managed in `/etc/ssh/sshd_config.d/00-agent.conf`.
+6. QEMU guest agent enabled.
+7. XFCE on X11 with LightDM autologin of `agent`, `xdotool`, `maim`, `xclip`,
+   `firefox-esr`; no KDE, VNC or RDP. Autologin and no `light-locker` are intentional for a
+   disposable unattended agent sandbox.
+8. OpenCode `2.4.1` and T3 `0.1.12` installed from pinned artifacts with hash checks.
+9. Deletion protection from Proxmox and Terraform.
 
 Resources: 8 vCPU, 12 GiB RAM, 200 GiB thin disk on `local-lvm`.
 
@@ -170,16 +180,18 @@ are deferred and require their own reviewed change.
 
 ### D7 — No hardening pass in this change
 
-`required_version`, provider constraints, `ignore_changes`, provider privileges/TLS
-settings, CI and scanners stay untouched. `PROXMOX_VE_INSECURE=true` and the broad token
-role remain documented exceptions with their own follow-ups.
+`required_version`, provider constraints, provider privileges/TLS settings, CI and
+scanners stay untouched. `PROXMOX_VE_INSECURE=true` and the broad token role remain
+documented exceptions with their own follow-ups. The one `ignore_changes` carried is the
+separate, source-commented exception in D13.
 
 ### D8 — T3 Code server and OpenCode V2 are required default tools
 
 The guest installs T3 Code server and OpenCode V2 by default with non-secret
 configuration in Git. T3 uses its OpenCode driver, so OpenCode owns provider
 configuration and reads the delivered credential file. Runtime provider authentication is
-still unverified.
+verified: a real request returns exact `PROVIDER_OK` (evidence 26). T3 desktop pairing is
+still untested and no pairing token has been minted.
 
 ### D9 — Graphical agent sandbox is a hard requirement (XFCE on X11)
 
@@ -189,8 +201,42 @@ acceptance, not an optional extra.
 
 Selected: a standard lightweight XFCE desktop on X11 with LightDM autologin of `agent`,
 plus `xdotool`, `maim`, `xclip` and `firefox-esr`. No KDE/Plasma, VNC or RDP. Any
-remote-access path must remain loopback-only or SSH-tunnelled. Static configuration
-exists; no session, input effect or screenshot has been observed.
+remote-access path must remain loopback-only or SSH-tunnelled. This is verified: real
+1280x800 screenshots show the desktop and typed proof text, and the window disappears
+after synthesized `exit` (evidence 28–29).
+
+### D10 — Standard kernel only, no cloud kernel
+
+The Debian cloud kernel has no DRM/KMS driver for the QEMU stdvga device, so the seat is
+never graphical and XFCE cannot start. The guest runs the standard Debian kernel only;
+Ansible preflights the replacement kernel, installs `linux-image-amd64`, and removes the
+cloud kernel packages. No `GRUB_DEFAULT`/`GRUB_TOP_LEVEL` pinning is used. Running
+`6.12.118+deb13-amd64`, single kernel, verified with bochs/dev-dri/Xorg/XFCE active
+(evidence 28).
+
+### D11 — Autologin and no screen locker are intentional
+
+`agent-dev` is a disposable unattended sandbox. LightDM autologins `agent`, and the
+per-user XDG autostart mask `~/.config/autostart/light-locker.desktop` (`Hidden=true`)
+prevents idle screen locking. This is a deliberate tradeoff for automation, not an
+oversight. No 10-minute idle soak was run; the behaviour is proven by configuration,
+process state and a fresh session, not by a long idle test (evidence 29).
+
+### D12 — No root SSH
+
+`/etc/ssh/sshd_config.d/00-agent.conf` sets `PasswordAuthentication no`,
+`KbdInteractiveAuthentication no` and `PermitRootLogin no`. Effective `sshd -T` confirms
+all three, a root probe is denied, and only the `agent` key works (evidence 25).
+
+### D13 — Legacy cloud-init drive: explicit temporary ignore exception
+
+`bpg/proxmox` `0.123.1` re-imports the pre-existing legacy `ide2` cloud-init drive on read
+and has no path to delete it when no `initialization` block is present.
+`terraform/main.tf` therefore keeps `ignore_changes = [description, initialization]` with
+an in-source citation of the provider code and a removal note. The `ide3` seed stays
+authoritative; the legacy drive is retained but unused; a fresh rebuild has only `ide3`,
+where the exception is inert. This is an explicit temporary exception, not a silent
+suppression (evidence 24).
 
 ## Acceptance gates
 
@@ -205,25 +251,29 @@ exists; no session, input effect or screenshot has been observed.
 
 ### After an approved apply
 
+Passed on the current in-place VM (evidence 22–29):
+
 - The VM exists with approved resources, deletion protection enabled, and a follow-up
-  plan reports no drift.
-- The guest boots Debian 13; OpenSSH and `qemu-guest-agent` are active; Proxmox reports
-  the expected address.
+  plan reports no drift (evidence 24).
+- The guest boots Debian 13 on the standard kernel; OpenSSH and `qemu-guest-agent` are
+  active; Proxmox reports the expected address.
 - `agent` has sudo, working DNS and outbound HTTPS.
 - Ansible converges, and a second run reports `changed=0`.
 - No plaintext secret exists in Terraform state, cloud-init, logs, or anywhere in the
-  guest except the one 0600 credential file.
+  guest except the one 0600 credential file; secret scans find 0 hits.
 
 ### Runtime acceptance
 
 Every checkbox in `README.md` "Acceptance checklist" must pass on a real guest: cloud-init
 status/schema, guest agent, Ansible idempotency, XFCE session, observed input and non-blank
 screenshot, T3 loopback/policy, an OpenCode provider-authenticated minimal request, zero
-failed services, and then an explicit destroy/rebuild drill with the same checks. Static
-checks alone are never sufficient.
+failed services, and then an explicit destroy/rebuild drill with the same checks. All but
+the destroy/rebuild drill are verified on the current in-place VM. Static checks alone are
+never sufficient, and the current VM is not a from-scratch rebuild.
 
 ## Operational boundary
 
 The agent may inspect and plan autonomously. Initial applies, replacement, destruction,
 host power/networking, authentication/permissions, deletion protection and state
-migration require user review. A plan is not an apply; no apply has occurred.
+migration require user review. A plan is not an apply. One non-destructive in-place apply
+has occurred under approval (evidence 22); no replacement or from-scratch rebuild has.

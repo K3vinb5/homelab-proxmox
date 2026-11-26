@@ -128,7 +128,18 @@ resource "proxmox_virtual_environment_vm" "agent_dev" {
 
   lifecycle {
     prevent_destroy = true
-    ignore_changes  = [description]
+
+    # Temporary, source-linked workaround for a bpg/proxmox 0.123.1 legacy cloud-init readback
+    # bug: the read path unconditionally reimports any pre-existing `vm-<id>-cloudinit` drive
+    # (proxmoxtf/resource/vm/vm.go, findExistingCloudInitDrive:
+    # https://github.com/bpg/terraform-provider-proxmox/blob/v0.123.1/proxmoxtf/resource/vm/vm.go#L5056-L5067)
+    # and the update path only acts when an `initialization` block is present, with no
+    # empty-block delete branch (same file, https://github.com/bpg/terraform-provider-proxmox/blob/v0.123.1/proxmoxtf/resource/vm/vm.go#L2675-L2718).
+    # Absent `initialization` is the intended future state: the NoCloud ISO on ide3 is the
+    # authoritative CIDATA source, and the legacy ide2 drive is temporarily retained/unused.
+    # This exception is inert on a fresh rebuild, where only ide3 exists, and should be removed
+    # once upstream supports deleting the drive or after the old ide2 drive disappears.
+    ignore_changes = [description, initialization]
 
     # bpg/proxmox 0.123.1 does not treat disk.import_from as ForceNew: an image change would
     # be planned as an in-place disk swap on the running VM, so prevent_destroy would never

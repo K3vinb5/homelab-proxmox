@@ -1,8 +1,11 @@
 # agent-dev design: Debian 13 + Ansible
 
-Status: selected design, statically implemented on branch `ansible-agent-dev`. No apply,
-boot or Ansible run has happened; `README.md` holds the acceptance checklist and
-`STATUS.md` holds evidence.
+Status: selected design, implemented and live-verified in place on branch
+`ansible-agent-dev`. The current `agent-dev` VM runs the standard kernel only, XFCE/X11
+with observed input and a real screenshot, T3 and OpenCode, a working provider request and
+key-only SSH with no root login. A from-scratch rebuild has not been executed, so full
+rebuildability is unproven. `README.md` holds the acceptance checklist and `STATUS.md`
+holds evidence.
 
 ## 1. Goal and shape
 
@@ -38,6 +41,10 @@ The provider `wait_for_ip` is disabled because it cannot be combined with CIDRs 
 completion, cloud-init schema validation and an active QEMU guest agent. This produces one
 apply plus a readiness step, not two provider phases.
 
+This path was executed for the in-place change under approval (evidence 22). A fresh start
+is not the same operation: it replaces the protected VM and needs the separate, approved
+three-apply workflow.
+
 ## 3. Image and NoCloud seed
 
 - **Image**: Debian 13 genericcloud qcow2, version `20261123-2671`, URL and SHA512 pinned
@@ -54,7 +61,11 @@ apply plus a readiness step, not two provider phases.
   `sudo`, `qemu-guest-agent`, and a MAC-matched static `192.168.1.211/24` configuration
   with gateway `192.168.1.1` and DNS `1.1.1.1`.
 - **No competing source**: Terraform defines no `initialization {}` block, so the uploaded
-  ISO is the only CIDATA device.
+  ISO is the only CIDATA device an operator configures. `bpg/proxmox` `0.123.1` cannot
+  delete the pre-existing legacy `ide2` cloud-init drive and re-imports it on read, so
+  `ignore_changes = [description, initialization]` is a source-commented temporary
+  exception. The legacy drive is retained but unused, and a fresh rebuild has only `ide3`,
+  where the exception is inert (evidence 24).
 
 `replace_triggered_by` ties replacement to a changed image download, preventing an image
 change from becoming a silent in-place disk swap. The seed is intentionally not a
@@ -83,8 +94,18 @@ infrastructure.
 
 - Debian trixie packages come from snapshot.debian.org at timestamp `20261124T000000Z`
   through a deb822 sources template; backports and the default sources list are removed.
+- Kernel: the standard Debian kernel only. The cloud kernel lacks a DRM/KMS driver for
+  the QEMU stdvga device, so the seat never becomes graphical. Ansible preflights
+  VirtIO/bochs/initramfs, installs `linux-image-amd64`, removes the cloud kernel packages,
+  and reboots once. Running `6.12.118+deb13-amd64`; no custom GRUB pinning.
 - Desktop: XFCE on X11, LightDM autologin of `agent` (`autologin-session=xfce`), with
-  `xdotool`, `maim`, `xclip` and `firefox-esr`.
+  `xdotool`, `maim`, `xclip` and `firefox-esr`. Autologin without a screen locker is
+  intentional for a disposable unattended sandbox: the per-user
+  `~/.config/autostart/light-locker.desktop` mask has `Hidden=true` and no locker process
+  runs in a fresh session.
+- SSH: `/etc/ssh/sshd_config.d/00-agent.conf` sets `PasswordAuthentication no`,
+  `KbdInteractiveAuthentication no` and `PermitRootLogin no`; effective `sshd -T` is
+  verified and root login is denied.
 - OpenCode `2.4.1` is installed from the pinned npm platform artifact after SHA512
   verification.
 - T3 `0.1.12` is installed from the pinned standalone tarball after SHA256 verification.
@@ -120,28 +141,34 @@ Back up `secrets/private/` offline. It is the only recovery root and is not in G
   never passes `-replace`.
 - Proxmox protection and `prevent_destroy` remain enabled. A destructive replacement is a
   separate, explicitly reviewed three-apply workflow and is not part of the unified script.
-- A plan is not an apply. Pressing `--apply` is the user review checkpoint.
+- A plan is not an apply. Pressing `--apply` is the user review checkpoint. One
+  non-destructive in-place apply has occurred under approval; no replacement or
+  from-scratch rebuild has.
 - State is local and Git-ignored; concurrent applies are unsafe.
 
 ## 8. Verification and acceptance
 
 Evidence 20 covers static checks: pins, SOPS state, key handling, snapshot availability,
 artifact hashes, seed construction/verification, inventory parsing, playbook syntax/lint,
-shell checks and Python compilation. Evidence 21 records a plan of `1 to add, 1 to change,
-0 to destroy`. Terraform formatting and validation are acceptance gates that still need to
-be run as part of the reviewed apply path.
+shell checks and Python compilation. Evidence 21 recorded the pre-apply plan of `1 to add,
+1 to change, 0 to destroy`.
 
-Runtime acceptance is still entirely open and must cover:
+The in-place VM is live-verified across evidence 22–29:
 
-1. Real cloud-init status and schema on the booted guest.
-2. Active `qemu-guest-agent`.
-3. First Ansible run succeeds and a second reports `changed=0`.
-4. XFCE session active as `agent` through LightDM autologin.
-5. A harmless input observed and a non-blank screenshot artifact captured.
+1. cloud-init status `done`, schema valid, seed consumed on boot.
+2. `qemu-guest-agent` active.
+3. Ansible converged twice with `changed=0` on the second run.
+4. XFCE session active as `agent` through LightDM autologin on the standard kernel.
+5. Synthesized input observed and a real 1280x800 screenshot captured; the window
+   disappears after `exit`.
 6. T3 loopback-only listener and managed policy/config present.
-7. A minimal OpenCode provider-authenticated request.
+7. A real OpenCode request returned exact `PROVIDER_OK`.
 8. Zero failed services.
-9. An explicit destroy/rebuild drill repeating all of the above.
+9. Terraform plan exit 0, and secret scans 0 hits.
+
+Still open: an explicit destroy/rebuild drill through the separately approved three-apply
+protected replacement. T3 desktop pairing is untested and no pairing token has been
+minted; no 10-minute idle soak was run.
 
 ## 9. Rejected alternatives
 

@@ -85,6 +85,7 @@
       ansible.builtin.assert:
         that:
           - "'passwordauthentication no' in sshd_config.stdout"
+          - "'kbdinteractiveauthentication no' in sshd_config.stdout"
           - "'permitrootlogin no' in sshd_config.stdout"
 
     - name: Stat managed files
