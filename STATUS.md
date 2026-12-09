@@ -1,6 +1,6 @@
 # STATUS
 
-Last executed: 2026-12-09 (evidence 37–44). Branch `ansible-agent-dev`.
+Last executed: 2026-12-09 (evidence 37–52). Branch `ansible-agent-dev`.
 Machine: desktop → Proxmox VE 9.2.41 `pve` at `https://192.168.1.210:8006/`.
 
 Current target: one Debian 13 `agent-dev` guest managed by Terraform for infrastructure,
@@ -20,6 +20,48 @@ the user's request (35–36), and redeployed from that empty state on 2026-12-09
 2026-11-26 first-boot stall remains historical: it did **not** recur on 2026-12-09, but
 it was never root-caused, so a fresh boot can still fail and must be diagnosed rather
 than retried blindly.
+
+## 2026-12-09 — T3 Connect enabled with a pinned relay (evidence 47, 49–52)
+
+The managed policy now allows remote access (`limits.connect: true`,
+`clients: ["desktop", "local-browser", "remote"]`), and Ansible installs the Cloudflare
+relay that T3 `0.1.12` expects. Live result: the account is linked, the tunnel reports
+reachable, and `cloudflared` runs as a child of the existing `t3code.service`.
+
+- **Policy (47):** the reviewed policy was applied through Ansible; a second converge
+  reported `changed=0`, `t3 policy show` reported fingerprint `968a99198e52`, and the
+  pre-link `verify.yml` passed with `service.installed=false` and `lan.enabled=false`.
+- **Relay pins (49–50):** `cloudflared` `2026.10.4` from
+  `https://github.com/cloudflare/cloudflared/releases/download/2026.10.4/cloudflared-linux-amd64`,
+  SHA256 `ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42`, installed at
+  `/home/agent/.t3/tools/cloudflared/2026.10.4/linux-x64/cloudflared` (mode `0755`,
+  `agent:agent`). The pinned artifact was verified on the controller first; the guest
+  install was `ok=49 changed=3` (relay directory, relay binary, one `Restart t3code`)
+  followed by `ok=48 changed=0 failed=0`, and the second run produced no refetch and no
+  second restart. No `.lock` file, no `PATH` link and no relay unit exist.
+- **Enrollment (51):** `t3 connect link --headless` completed exit 0 after the operator
+  approved the printed URL/code with the Google-backed T3 account; the single-use capture
+  was read once, not logged, and shredded. Then `sudo -n systemctl restart t3code`
+  (the only restart) and read-only checks: `verify.yml` `ok=27 changed=0 failed=0`,
+  `connect.enabled=true`, `service.installed=false`, `lan.enabled=false`, one loopback
+  listener `127.0.0.1:3773`, and `relayClient` available / managed / `2026.10.4` at the
+  exact managed path.
+- **Timing (51–52):** the first post-restart status read at 17:08:37 and a recheck at
+  17:08:55 both said `linked=false`/`not_linked`; the journal shows
+  `T3 Connect desired link reconciled on startup` at 17:08:58, four
+  `Relay client tunnel connection registered` lines, and `T3 Connect is reachable from
+  other devices. Tunnel connected · 4 connections · QUIC` at 17:09:03. Reconciliation
+  took ~30 s, so the early reading was a timing artifact, **not** a permanent failure.
+  Current state: `authenticated=true`, `linked=true`, `reachability=reachable`, MainPID
+  19470 → relay child 19843 with `--no-autoupdate`, runtime PID in
+  `userdata/server-runtime.json` matching MainPID.
+- **Unchanged:** SSH over the LAN is still how Ansible and the operator connect; no
+  router forwarding, no `t3 up`, no `t3 service install`, no second service, LAN access
+  still disabled, and no Terraform, unit or secret change in this step.
+- **Limitation:** a real second-client UI session (T3 Code desktop or `app.t3.codes`
+  selecting `agent-dev`) has not been exercised by the agent. A rebuilt VM disk needs one
+  fresh OAuth enrollment; ordinary reboots keep `/home/agent/.t3/userdata` and reconnect.
+  The user accepted that no Connect identity is backed up.
 
 ## 2026-12-09 — User-approved guided deployment (evidence 38–44)
 
@@ -335,7 +377,10 @@ an explained-once, never-root-caused caveat; the 2026-12-09 boot did not need on
 | qemu-guest-agent active | Yes | Active (22, 32, 40) |
 | Ansible first run and second `changed=0` | Yes | `ok=33 changed=12` then `changed=0` (23); `ok=54 changed=33` then `ok=46 changed=0` (32, 41) |
 | XFCE session, input effect, non-blank screenshot | Yes | Real screenshots 28, 29, `32-xfce-rebuilt.png` and `42-xfce-guided.png`; window-gone proof |
-| T3 loopback listener and policy | Yes | `127.0.0.1:3773` active (23, 32, 42) |
+| T3 loopback listener and policy | Yes | `127.0.0.1:3773` active (23, 32, 42); managed policy fingerprint `968a99198e52` with `connect: true` and `remote` clients (47, 51) |
+| T3 Connect through the pinned relay | Yes | `cloudflared` `2026.10.4` managed path + SHA256 match, spawned by `t3code.service`, no relay unit (49–50); `linked=true`, `reachability=reachable`, 4 QUIC connections (51–52) |
+| T3 Connect enrollment on a fresh disk | Documented | Explicit `t3 connect link --headless` → approve → `systemctl restart t3code`; one enrollment per fresh disk, no identity backup (47, 50–51) |
+| Real second-client UI session | Not tested | The agent has not driven T3 Code desktop or `app.t3.codes` as a second client (51–52) |
 | OpenCode provider-authenticated request | Yes | Exact `PROVIDER_OK` (26, 32, 43); bounded 180 s |
 | Zero failed services | Yes | 0 failed units (25, 28, 32, 34, 42) |
 | Three guarded replacement applies | Yes | Unprotect 0/1/0, replace 1/0/1, reprotect 0/1/0; final plan 0, protection true, destroy plan rejected (30) |
@@ -390,7 +435,12 @@ not part of the current Ansible design.
 - Explain or eliminate the unexplained first-boot stall (evidence 30–31). It did not
   recur on 2026-12-09 (40); if SSH times out, stop and diagnose from the console and
   evidence instead of re-applying.
-- Test T3 desktop pairing. No pairing token has been minted.
+- Test a real second T3 Connect client session (T3 Code desktop or `app.t3.codes`
+  signed into the same account, selecting `agent-dev`); only the server side has been
+  proven so far.
+- Re-enroll T3 Connect on any rebuilt VM disk: `t3 connect link --headless`, approve the
+  URL/code, `sudo -n systemctl restart t3code`, then wait ~30 s for startup
+  reconciliation before trusting `linked`. Never log OAuth codes, tokens or the URL.
 - Run a real idle soak if screen-lock behaviour under long idling must be proven; none was
   run.
 - Consider removing the `initialization` ignore exception once upstream can delete the
@@ -472,3 +522,27 @@ not part of the current Ansible design.
   `44-guided-state-protection.log`, `44-guided-final-and-docs.log` — final plan exit 0
   `No changes`; state list shows exactly three resources; VM `protection = true`;
   command log for this documentation/commit step.
+- `45-t3-connect-options.log` — `t3 connect`/policy CLI surface captured read-only before
+  any change (commands, flags, JSON shapes).
+- `46-t3-connect-policy-static.log` — managed Connect policy source, static checks
+  (`jq`, yamllint, `ansible-lint` at production, syntax) and guest `t3 policy check` of
+  the candidate against a negative control.
+- `47-t3-connect-policy-apply.log` — approved policy apply through Ansible, second run
+  `changed=0`, fingerprint `968a99198e52`, pre-link verify with
+  `service.installed=false`/`lan.enabled=false`.
+- `48-t3-connect-linked.log` — aborted link attempt that stopped at the relay download
+  prompt; no URL/code, no link, no install, service unchanged.
+- `49-t3-relay-static.log` — pinned relay static phase: `cloudflared` `2026.10.4`
+  SHA256/version verified on the controller, lint/syntax for the changed playbooks,
+  policy JSON valid, offline assertion fixtures.
+- `50-t3-relay-apply.log` — relay apply: `ok=49 changed=3` (directory, binary, one
+  `Restart t3code`) then `ok=48 changed=0`, `verify.yml` `ok=27 changed=0`, binary
+  `0755 agent:agent` with matching SHA256, no relay unit.
+- `51-t3-connect-linked.log` — link exit 0, one restart, post-link read-only checks
+  (`connect.enabled=true`, `service.installed=false`, `lan.enabled=false`,
+  `relayClient` managed/`2026.10.4`, single `127.0.0.1:3773` listener); OAuth material
+  never written.
+- `52-t3-reconcile-diagnosis.log` — read-only diagnosis: journal shows
+  `T3 Connect desired link reconciled on startup` at 17:08:58, four tunnel
+  registrations, reachable at 17:09:03; the earlier `not_linked` readings were
+  premature, not a failure.

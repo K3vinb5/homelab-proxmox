@@ -24,8 +24,10 @@
   "limits": {
     "clients": [
       "desktop",
-      "local-browser"
+      "local-browser",
+      "remote"
     ],
+    "connect": true,
     "updates": {
       "mode": "off",
       "allowNightly": false

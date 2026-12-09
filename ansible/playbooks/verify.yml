@@ -12,6 +12,10 @@
     expected_key_path: /home/agent/.config/opencode/neuralwatt.key
     expected_config_path: /etc/opencode/opencode.json
     expected_policy_path: /etc/t3code/policy.json
+    expected_t3_home: /home/agent/.t3
+    expected_relay_version: "2026.10.4"
+    expected_relay_path: >-
+      /home/agent/.t3/tools/cloudflared/2026.10.4/linux-x64/cloudflared
 
   tasks:
     - name: Read the installed OpenCode version
@@ -122,7 +126,96 @@
         - '"model": "neuralwatt/mimo-v2.6-pro"'
         - '"mode": "off"'
         - '"OPENCODE_CONFIG"'
+        - '"remote"'
+        - '"connect": true'
       changed_when: false
+
+    - name: Read the T3 remote-access status as the agent user
+      ansible.builtin.command: t3 status --json
+      become: true
+      become_user: agent
+      environment:
+        HOME: /home/agent
+        T3CODE_HOME: "{{ expected_t3_home }}"
+      register: t3_status
+      changed_when: false
+
+    - name: Parse the T3 remote-access status
+      ansible.builtin.set_fact:
+        t3_status_json: "{{ t3_status.stdout | from_json }}"
+
+    - name: Require no T3 background service and LAN access disabled
+      ansible.builtin.assert:
+        that:
+          - not t3_status_json.service.installed
+          - not t3_status_json.lan.enabled
+        fail_msg: >-
+          Expected service.installed=false and lan.enabled=false; t3 status
+          reported service.installed={{ t3_status_json.service.installed }},
+          lan.enabled={{ t3_status_json.lan.enabled }}.
+
+    - name: Read the managed T3 relay client version
+      ansible.builtin.command:
+        argv:
+          - "{{ expected_relay_path }}"
+          - version
+      become: true
+      become_user: agent
+      environment:
+        HOME: /home/agent
+      register: t3_relay_version
+      changed_when: false
+
+    - name: Require the pinned managed relay version
+      ansible.builtin.assert:
+        that:
+          - >-
+            ("cloudflared version " ~ expected_relay_version)
+            in t3_relay_version.stdout
+        fail_msg: >-
+          {{ expected_relay_path }} did not report version
+          {{ expected_relay_version }}: {{ t3_relay_version.stdout }}
+          {{ t3_relay_version.stderr }}
+        quiet: true
+
+    - name: Read the T3 connect status as the agent user
+      ansible.builtin.command:
+        argv:
+          - t3
+          - connect
+          - status
+          - --json
+          - --base-dir
+          - "{{ expected_t3_home }}"
+      become: true
+      become_user: agent
+      environment:
+        HOME: /home/agent
+        T3CODE_HOME: "{{ expected_t3_home }}"
+      register: t3_connect_status
+      changed_when: false
+
+    - name: Parse the T3 connect status
+      ansible.builtin.set_fact:
+        t3_connect_json: "{{ t3_connect_status.stdout | from_json }}"
+
+    # The relay fields are asserted only; cloudUserId, tokens and the
+    # environment are never printed. connect.enabled stays unasserted so this
+    # playbook passes before the account link.
+    - name: Require an available managed T3 relay client
+      ansible.builtin.assert:
+        that:
+          - t3_connect_json.relayClient.status == 'available'
+          - t3_connect_json.relayClient.source == 'managed'
+          - t3_connect_json.relayClient.version == expected_relay_version
+          - t3_connect_json.relayClient.executablePath == expected_relay_path
+        fail_msg: >-
+          relayClient reported status={{ t3_connect_json.relayClient.status
+          | default('absent') }}, source={{ t3_connect_json.relayClient.source
+          | default('absent') }}, version={{ t3_connect_json.relayClient.version
+          | default('absent') }}, executablePath={{
+          t3_connect_json.relayClient.executablePath | default('absent') }}.
+        quiet: true
 
     - name: Summarise observed state
       ansible.builtin.debug:

@@ -37,5 +37,15 @@ t3_archive: "t3-{{ t3_version }}-linux-x64.tar.gz"
 t3_url: "https://github.com/pingdotgg/t3code/releases/download/v{{ t3_version }}/t3-{{ t3_version }}-linux-x64.tar.gz"
 t3_sha256: "9ba3db46e3554fb9970fd5ede9e823c2f6d6f6763f40340bd4c8ef6b09501c54"
 
+# T3 v0.1.12 (packages/shared/src/relayClient.ts) resolves its relay client at
+# exactly this managed path and spawns it with --no-autoupdate from
+# t3code.service after the account link. The SHA256 is pinned from the
+# Cloudflare release digest, so get_url verifies the asset on every converge.
+t3_relay_version: "2026.10.4"
+t3_relay_url: "https://github.com/cloudflare/cloudflared/releases/download/{{ t3_relay_version }}/cloudflared-linux-amd64"
+t3_relay_sha256: "ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42"
+
 opencode_install_dir: "/opt/opencode-{{ opencode_version }}"
 t3_install_dir: "/opt/t3-{{ t3_version }}-linux-x64"
+t3_relay_install_dir: "/home/agent/.t3/tools/cloudflared/{{ t3_relay_version }}/linux-x64"
+t3_relay_binary: "{{ t3_relay_install_dir }}/cloudflared"

@@ -117,9 +117,9 @@ Thus SOPS decrypts on the desktop into the controller process environment, the p
 reads only `NEURALWATT_API_KEY`, and a missing environment fails with a sync hint instead
 of downloading anything.
 
-Ansible owns the Debian package archive pin, XFCE/LightDM, OpenCode, T3, systemd units,
-configuration files and the delivered credential. It does not create or destroy
-infrastructure.
+Ansible owns the Debian package archive pin, XFCE/LightDM, OpenCode, T3, the pinned
+Connect relay, systemd units, configuration files and the delivered credential. It does not
+create or destroy infrastructure.
 
 ## 5. Guest configuration
 
@@ -143,6 +143,19 @@ infrastructure.
 - T3 runs as `t3code.service` under `agent`, `T3CODE_HOME=/home/agent/.t3`, listening only
   on `127.0.0.1:3773`, with `OPENCODE_CONFIG=/etc/opencode/opencode.json` and
   `/etc/t3code/policy.json`.
+- T3 Connect is enabled by that same policy (`limits.connect: true`,
+  `clients` includes `remote`). The relay is Cloudflare `cloudflared` `2026.10.4`,
+  pinned by URL and SHA256
+  (`ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42`) and installed by
+  Ansible at `/home/agent/.t3/tools/cloudflared/2026.10.4/linux-x64/cloudflared`,
+  because that is the managed path T3 `0.1.12` resolves and spawns with
+  `--no-autoupdate`. There is no separate relay unit, no relay binary on `PATH` and no
+  `t3 up`/`t3 service install`; `t3code.service` owns the lifecycle.
+- Connect enrollment is deliberately not automated: one `t3 connect link --headless`
+  run, operator approval of the printed URL/code, then
+  `sudo -n systemctl restart t3code` so the server reconciles the desired link on
+  startup (~30 s). It is an account identity, not configuration, and it is one-time per
+  fresh disk; `/home/agent/.t3/userdata` survives ordinary reboots.
 - OpenCode config selects provider `neuralwatt`, model `mimo-v2.6-pro`, and reads the API
   key from `{file:/home/agent/.config/opencode/neuralwatt.key}`.
 - No KDE/Plasma, VNC, RDP or Xvfb route is part of this design.
@@ -207,8 +220,10 @@ earlier results document the same behaviour before the teardown and redeploy.
    (evidence 42).
 5. Synthesized input observed and a real 1280x800 screenshot captured; the window
    disappears after `exit` (evidence 42, `42-xfce-guided.png`).
-6. T3 loopback-only listener on `127.0.0.1:3773` and managed policy/config present
-   (evidence 42).
+6. T3 loopback-only listener on `127.0.0.1:3773`, managed policy/config present, and the
+   pinned `cloudflared` relay reported `available` / `managed` / `2026.10.4` with
+   `linked=true` and `reachability=reachable` on the enrolled guest (evidence 42, 47,
+   50–52).
 7. A real OpenCode request returned exact `PROVIDER_OK` (evidence 43).
 8. Zero failed services (evidence 42).
 9. Terraform plan exit 0, protection `true`, and secret scans 0 hits (evidence 44).
@@ -230,9 +245,11 @@ GUI `ok=31 changed=2`, returned `PROVIDER_OK`, and finished with a `No changes` 
 
 Still open: the 2026-11-26 first-boot stall was never root-caused, although it did not
 recur on 2026-12-09. If SSH times out on a future boot, stop and diagnose from the console
-and evidence instead of re-applying. T3 desktop pairing is untested and no pairing token
-has been minted; no 10-minute idle soak was run; the local Terraform state still needs a
-backup.
+and evidence instead of re-applying. T3 Connect is server-side proven (`linked=true`,
+reachable, pinned relay as a child of `t3code.service`, evidence 47, 50–52) but a real
+second-client UI session has not been driven by the agent, and a rebuilt VM disk needs one
+fresh OAuth enrollment because no Connect identity is backed up. No 10-minute idle soak was
+run; the local Terraform state still needs a backup.
 
 ## 9. Rejected alternatives
 

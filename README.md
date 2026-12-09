@@ -3,7 +3,8 @@
 This repository builds one disposable Debian 13 desktop VM named `agent-dev` on
 Proxmox VE. Terraform creates the Proxmox resources, a NoCloud cloud-init ISO does
 the one-time bootstrap, and Ansible owns everything inside the guest afterwards.
-The guest runs XFCE on X11, OpenCode `2.4.1` and T3 `0.1.12`.
+The guest runs XFCE on X11, OpenCode `2.4.1` and T3 `0.1.12`, with T3 Connect
+remote access through a pinned Cloudflare relay.
 
 **Current truth.** `agent-dev` is deployed and verified as of 2026-12-09
 (evidence 38–44). A user-approved guided first run created the three Terraform
@@ -16,6 +17,10 @@ was `ok=19 changed=0 failed=0`, GUI verification `ok=31 changed=2 failed=0` with
 1280x800 screenshot showing typed `GUI_INPUT_OK` and a closed proof window (evidence
 42), and a bounded provider request returned exactly `PROVIDER_OK` (evidence 43). The
 final plan is `No changes` (exit 0) and VM protection is `true` (evidence 44).
+T3 Connect is also enabled and live since 2026-12-09: the managed policy allows
+`remote` clients and `connect`, Ansible pins the `cloudflared` `2026.10.4` relay at
+its managed path, the account link is approved, and the tunnel reports reachable
+with the relay running as a child of `t3code.service` (evidence 47, 50–52).
 
 A normal `tools/terraform plan` on this deployed state must now report no changes. The
 create plan saved during the guided run is historical: never reapply it. Section 4 stays
@@ -46,7 +51,7 @@ Guest VM       needs only Python and SSH; nothing else from this repo runs on it
 | --- | --- | --- |
 | Terraform | image download, seed upload, VM hardware, disk, NIC, `ide3` CD-ROM, deletion protection | guest packages, users, services, secrets |
 | cloud-init | one-time `agent` user, sudo, SSH key, `python3`, guest agent, network | anything after first boot |
-| Ansible | packages, config files, users, services, desktop, OpenCode, T3, the one delivered credential | Proxmox infrastructure, Terraform state |
+| Ansible | packages, config files, users, services, desktop, OpenCode, T3, the pinned Connect relay, the one delivered credential | Proxmox infrastructure, Terraform state |
 | SOPS + age | encryption at rest and desktop-side decryption | guest-wide secret distribution |
 
 Terraform disables provider `wait_for_ip`; readiness belongs to
@@ -188,6 +193,15 @@ tools/provision-agent-dev.sh --replace-host-key
 # 6. Converge again; this must report changed=0. Then run the verification
 #    playbooks from section 5.
 tools/ansible.sh
+
+# 7. Enroll this VM with T3 Connect (one-time per fresh disk). Ansible already
+#    installed the pinned relay, so this must not ask to download cloudflared.
+ssh -i secrets/private/agent-dev_ed25519 -o BatchMode=yes agent@192.168.1.211 \
+  'T3CODE_HOME=/home/agent/.t3 t3 connect link --headless'
+#    Open the printed URL on any device, approve the code with your Google-backed
+#    T3 account, then let the running server pick the link up on startup:
+ssh -i secrets/private/agent-dev_ed25519 -o BatchMode=yes agent@192.168.1.211 \
+  'sudo -n systemctl restart t3code'
 ```
 
 The plan paths are written as `../build/agent-dev.tfplan` because `tools/terraform`
@@ -262,19 +276,22 @@ replacement, never passes `-replace`, and never disables Proxmox protection or
 After deployment, run the read-only runtime checks and the real GUI test explicitly:
 
 ```sh
-# Services, kernel, SSH policy, T3 loopback, file modes. Read-only.
+# Services, kernel, SSH policy, T3 loopback, relay, file modes. Read-only.
 ANSIBLE_PLAYBOOK=ansible/playbooks/verify.yml tools/ansible.sh
 
 # Real desktop: requires an already-active agent X11 session. Not read-only.
 ANSIBLE_PLAYBOOK=ansible/playbooks/verify-gui.yml tools/ansible.sh
 ```
 
-Expected recaps (both observed on 2026-12-09, evidence 42):
+Expected recaps (both observed on 2026-12-09, evidence 42 and 51):
 
-- `verify.yml`: `ok=19 changed=0 failed=0` on a freshly converged guest. It asserts
+- `verify.yml`: `ok=27 changed=0 failed=0` on a freshly converged guest. It asserts
   the standard kernel only, SSH key-only with no root login, active
-  LightDM/T3/guest agent, T3 listening only on `127.0.0.1:3773`, and the managed file
-  modes.
+  LightDM/T3/guest agent, T3 listening only on `127.0.0.1:3773`, the managed file
+  modes, the pinned `cloudflared` `2026.10.4` binary, and a managed T3 Connect relay
+  (`relayClient.status=available`, `source=managed`, the exact managed
+  `executablePath`). It does not require `connect.enabled`, so it also passes on a
+  fresh, not-yet-enrolled VM.
 - `verify-gui.yml`: `ok=31 changed=2 failed=0` because it does real work: it opens a
   terminal titled `HOMELAB_GUI_PROOF`, types a harmless
   `printf 'GUI_INPUT_OK'` with `xdotool`, captures the screen with `maim`, fetches
@@ -325,15 +342,48 @@ Reading order to learn the implementation:
 5. `ansible/vars/main.yml` — pinned package/tool versions.
 6. `ansible/playbooks/verify.yml` and `verify-gui.yml` — what “working” means.
 
-## 7. T3 desktop next step (after you deploy)
+## 7. Connect to the guest with T3 Code (after you deploy)
 
-This step applies **after** section 4 has produced a running VM. On the desktop T3
-client: **Add Environment → SSH → `agent@192.168.1.211`**, using the local private key
-`secrets/private/agent-dev_ed25519`. A just-deployed VM has a new SSH host key; accept
-it explicitly. Desktop pairing has **not** been tested by the agent, and no pairing
-token has been minted — there are no token instructions here; do not invent one. A
-GUI console is available from the Proxmox UI (VM `100` → Console) if SSH is
-unavailable.
+T3 Connect is the normal client path. The managed policy allows `remote` clients
+and `connect`, the tunnel is served by the relay that Ansible pinned, and no router
+port forwarding, VPN or client-side SSH is involved.
+
+On the machine where you want to work:
+
+1. Install and open the T3 Code desktop app, or open `https://app.t3.codes`.
+2. Sign in to the **same** Google-backed T3 account that approved the device link.
+3. Select **agent-dev**. The client reaches it through the managed Cloudflare tunnel
+   that `t3code.service` keeps alive.
+
+Server-side facts this depends on:
+
+- `cloudflared` `2026.10.4` is pinned at
+  `/home/agent/.t3/tools/cloudflared/2026.10.4/linux-x64/cloudflared`
+  (SHA256 `ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42`) and
+  installed by Ansible; `t3code.service` spawns it. It is **not** its own service and
+  `t3 up`/`t3 service install` is never used.
+- The account link is one explicit enrollment per fresh disk (section 4, step 7).
+  A normal reboot of the same disk keeps `/home/agent/.t3/userdata` and reconnects
+  automatically; a rebuilt VM disk needs one fresh link, because no Connect identity
+  is backed up — that is the accepted compromise.
+- Startup reconciliation can take ~30 s after a restart. An immediate
+  `linked=false`/`not_linked` reading is not a failure; the server logs
+  `T3 Connect desired link reconciled on startup` and then reports reachable.
+- Verify with this read-only command and expect `linked: true`,
+  `reachability.status: "reachable"`, `relayClient.status: "available"`,
+  `source: "managed"`, `version: "2026.10.4"`:
+
+  ```sh
+  ssh -i secrets/private/agent-dev_ed25519 agent@192.168.1.211 \
+    'T3CODE_HOME=/home/agent/.t3 t3 connect status --json --base-dir /home/agent/.t3'
+  ```
+
+  Never paste OAuth codes, tokens or the emitted URL into logs or evidence.
+
+SSH remains the operator path for Ansible and for recovery: the `agent` key
+`secrets/private/agent-dev_ed25519` still logs in over the LAN, and a fresh VM's new
+host key must be accepted explicitly. A GUI console is available from the Proxmox UI
+(VM `100` → Console) if SSH is unavailable.
 
 ## 8. OPTIONAL DESTRUCTIVE: from-scratch rebuild exercise
 
@@ -431,7 +481,8 @@ Full rationale and the exact observed results are in `SPEC.md` and `STATUS.md`.
 - [`docs/agent-dev-design.md`](docs/agent-dev-design.md) — why this Debian + Ansible
   design was chosen and which alternatives were rejected.
 
-Open gaps in one line: T3 desktop pairing, a real idle soak, the unexplained
-historical first-boot stall, the legacy cloud-init `ide2` ignore (inert on a fresh VM
-with `ide3` only), remote Terraform state/locking and local-state backup, and deferred
+Open gaps in one line: a real second-client UI session through T3 Connect, a real
+idle soak, the unexplained historical first-boot stall, the legacy cloud-init `ide2`
+ignore (inert on a fresh VM with `ide3` only), remote Terraform state/locking and
+local-state backup, one fresh OAuth enrollment per rebuilt disk, and deferred
 hardening.

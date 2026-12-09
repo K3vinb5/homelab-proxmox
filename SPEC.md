@@ -31,7 +31,7 @@ through `tools/terraform`, which injects the SOPS-managed provider environment.
 | Guest OS | Debian 13 genericcloud plus Ansible-managed configuration, standard kernel | Running standard kernel `6.12.118+deb13-amd64` only (40–42) |
 | Bootstrap | One NoCloud CIDATA ISO on `ide3`; no `initialization {}`, snippets or provider SSH | Seed consumed on the 2026-12-09 boot: cloud-init `done`, schema valid, `ide3` only (40); first boot needed no reset |
 | Post-boot configuration | Ansible owns packages, files, users and services | Converged `ok=54 changed=33 failed=0` then `ok=46 changed=0 failed=0` (40–41) |
-| Default tools | XFCE on X11, LightDM autologin, OpenCode 2.4.1, T3 0.1.12 on loopback | Running and verified: OpenCode `2.4.1`, T3 `0.1.12`, screenshot, input, provider request (42–43) |
+| Default tools | XFCE on X11, LightDM autologin, OpenCode 2.4.1, T3 0.1.12 on loopback, T3 Connect via a pinned relay | Running and verified: OpenCode `2.4.1`, T3 `0.1.12`, screenshot, input, provider request (42–43); Connect link approved, tunnel reachable, `cloudflared` `2026.10.4` managed and spawned by `t3code.service` (47, 50–52) |
 | SSH | Key-only `agent`, no root login | Enforced by sshd drop-in and asserted by `verify.yml` on the live guest (42) |
 | Secrets | One SOPS ciphertext, controller-only decryption, one delivered key | Verified; secret scans 0 hits (44) |
 | Terraform backend | Local backend for now; remote backend/locking deferred | Local Git-ignored state with the three resources; state backup still required |
@@ -160,7 +160,8 @@ clean slate, not a failure:
 7. XFCE on X11 with LightDM autologin of `agent`, `xdotool`, `maim`, `xclip`,
    `firefox-esr`; no KDE, VNC or RDP. Autologin and no `light-locker` are intentional for a
    disposable unattended agent sandbox.
-8. OpenCode `2.4.1` and T3 `0.1.12` installed from pinned artifacts with hash checks.
+8. OpenCode `2.4.1` and T3 `0.1.12` installed from pinned artifacts with hash checks,
+   plus the T3 Connect relay `cloudflared` `2026.10.4` pinned by URL and SHA256.
 9. Deletion protection from Proxmox and Terraform.
 
 Resources: 8 vCPU, 12 GiB RAM, 200 GiB thin disk on `local-lvm`.
@@ -169,6 +170,20 @@ T3 runs as `t3code.service` under `agent`, `T3CODE_HOME=/home/agent/.t3`, bound 
 `--host 127.0.0.1 --port 3773`, with `OPENCODE_CONFIG=/etc/opencode/opencode.json` and a
 managed `/etc/t3code/policy.json`. OpenCode's config selects provider `neuralwatt`, model
 `mimo-v2.6-pro`, and reads its key through `{file:/home/agent/.config/opencode/neuralwatt.key}`.
+
+T3 Connect is enabled through the same managed policy (`limits.connect: true` and
+`clients: ["desktop", "local-browser", "remote"]`). The relay is the pinned Cloudflare
+`cloudflared` `2026.10.4`
+(`sha256 ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42`) installed by
+Ansible at `/home/agent/.t3/tools/cloudflared/2026.10.4/linux-x64/cloudflared`; the
+existing `t3code.service` spawns it with `--no-autoupdate`, so there is no second
+service, no `t3 up`/`t3 service install`, and no relay binary on `PATH`. Enrollment is an
+explicit one-time operator step per fresh disk: `t3 connect link --headless`, approval of
+the printed URL/code with the user's Google-backed T3 account, then
+`sudo -n systemctl restart t3code` for startup reconciliation. Ordinary reboots keep
+`/home/agent/.t3/userdata` and reconnect; a rebuilt disk deliberately needs a fresh
+enrollment because no Connect identity is backed up. SSH over the LAN is unchanged and
+remains the Ansible and recovery path; no router forwarding is required.
 
 ## Secrets
 
@@ -260,8 +275,15 @@ separate, source-commented exception in D13.
 The guest installs T3 Code server and OpenCode V2 by default with non-secret
 configuration in Git. T3 uses its OpenCode driver, so OpenCode owns provider
 configuration and reads the delivered credential file. Runtime provider authentication is
-verified: a real request returns exact `PROVIDER_OK` (evidence 26). T3 desktop pairing is
-still untested and no pairing token has been minted.
+verified: a real request returns exact `PROVIDER_OK` (evidence 26).
+
+T3 Connect is part of that default: the managed policy allows `remote` clients and
+`connect`, and Ansible installs the pinned `cloudflared` `2026.10.4` relay that
+`t3code.service` spawns. The relay is deliberately not a second service or a `PATH`
+binary — T3 owns its lifecycle and resolves it at its own managed path. Enrollment stays
+an explicit, human-approved OAuth step (one per fresh disk) rather than something Ansible
+performs, because it is an account identity, not configuration. A real second-client UI
+session through Connect has not yet been exercised by the agent (evidence 47, 50–52).
 
 ### D9 — Graphical agent sandbox is a hard requirement (XFCE on X11)
 
@@ -362,6 +384,12 @@ screenshot, T3 loopback/policy, an OpenCode provider-authenticated minimal reque
 failed services, and then the same checks after a rebuild. They passed on the current
 guest on 2026-12-09 (evidence 40–43): core `ok=19 changed=0`, GUI `ok=31 changed=2` with
 `42-xfce-guided.png`, and exact `PROVIDER_OK`. Static checks alone are never sufficient.
+
+With T3 Connect enabled, `verify.yml` additionally asserts the pinned relay binary and
+`relayClient.status=available`, `source=managed`, `version=2026.10.4` and the exact managed
+`executablePath`; the live guest passes it at `ok=27 changed=0` (evidence 51), and the
+enrolled server reports `linked=true`, `reachability.status=reachable` with the relay as a
+child of `t3code.service` (evidence 47, 50–52).
 
 ## Operational boundary
 

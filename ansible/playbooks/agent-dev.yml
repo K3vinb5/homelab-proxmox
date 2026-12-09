@@ -363,6 +363,31 @@
         group: agent
         mode: "0755"
 
+    # T3 v0.1.12 refuses a relay it did not place itself and spawns the managed
+    # binary from t3code.service once the account is linked, so the pinned
+    # cloudflared is staged here before the link step runs. No PATH override,
+    # no separate relay unit and no .lock file are created by this playbook.
+    - name: Ensure the managed T3 relay directory exists
+      ansible.builtin.file:
+        path: "{{ t3_relay_install_dir }}"
+        state: directory
+        owner: agent
+        group: agent
+        mode: "0755"
+
+    - name: Install the pinned T3 relay binary
+      # force: false keeps a converge from re-fetching 40 MB; with checksum set
+      # the module still hashes the local copy and re-downloads on mismatch.
+      ansible.builtin.get_url:
+        url: "{{ t3_relay_url }}"
+        dest: "{{ t3_relay_binary }}"
+        owner: agent
+        group: agent
+        mode: "0755"
+        checksum: "sha256:{{ t3_relay_sha256 }}"
+        force: false
+      notify: Restart t3code
+
     # tools/ansible.sh decrypts secrets/secrets.json on the desktop with
     # tools/with-secrets.sh and exposes the values only in this controller process.
     # Ansible reads exactly one decrypted variable, the guest runtime credential; no
