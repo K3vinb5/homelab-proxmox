@@ -27,6 +27,46 @@ of a currently running service. The very first boot did not reach cloud-init/SSH
 own, so **zero-touch first-boot acceptance remains open** — the caveat now applies to
 the user's upcoming deployment.
 
+## 2026-12-09 — Controller dependencies moved to user-installed PATH apps (evidence 37)
+
+The repository no longer owns a controller toolchain. The old controller bootstrap script
+and the old collection requirements file were deleted. Terraform `1.17.2`, uv (tested
+`0.13.9`; this host ran `0.13.12`) and SOPS `3.13.3` are user-installed `PATH`
+applications. Python and Ansible dependencies stay locked in `ansible/uv.lock` and are
+synced explicitly with `uv sync --project ansible --locked`; every wrapper runs
+`uv run --project ansible --locked --no-sync`. `tools/with-secrets.sh` requires `sops` on
+`PATH`; `tools/ansible.sh` reuses it, and the playbook reads only `NEURALWATT_API_KEY`
+through the built-in `env` lookup with `no_log`.
+
+Checks (read-only or non-executing; no apply, no guest, no sudo, no system install):
+
+- `uv lock --check` clean (33 packages); `uv sync --locked` installed 32 packages;
+  `--no-sync` import: Python `3.12.16`, `ansible-core` `2.21.6`, `pycdlib` `1.22.0`.
+- `bash -n` and `shellcheck` pass on all five tools scripts.
+- `sops filestatus` → `{"encrypted":true}`; the `sops exec-env` presence assertion showed
+  all four variable names non-empty without printing values, using SOPS supplied on
+  `PATH`.
+- Seed ISO regenerated, reopened and verified; SHA256 `de86dae0cd4089a3…` and
+  `sha256sum -c` OK.
+- All 3 playbooks pass `--syntax-check`; `ansible-lint` reported 0 failures/warnings;
+  `yamllint` reported 0. Both still pass after the generated collection tree was removed.
+- `terraform fmt -check` and `validate` pass; the non-executing plan exits 2 with exactly
+  `3 to add, 0 to change, 0 to destroy`.
+- `tools/deploy-agent-dev.sh` without `--apply` regenerated/verified the seed, saved a
+  0600 plan containing exactly the 3 creates, printed it, and stopped. No download or
+  install occurred.
+- The legacy repo-local controller directory was inventoried (388 MB: public downloads,
+  uv cache, generated venv, generated collection and the SOPS binary). It contained no
+  secret filenames and no age-identity or Proxmox-token content; the only private-key
+  marker hits were constant strings in the `cryptography` library source. It was removed
+  after the checks, along with the generated collection tree. The SOPS binary was used
+  from `/tmp` as a `PATH` stand-in for these tests and then deleted; SOPS is intentionally
+  **not installed on this host**, so the user must install it before the workflow runs.
+- Tracked-tree grep finds no bootstrap/controller-download, repo-local tool path,
+  requirements-file or SOPS-collection references; `git diff --check` is clean.
+
+No deployment, apply, guest change or system package install was performed.
+
 ## 2026-11-26 — Static implementation checks pass (evidence 20)
 
 Twenty checks passed, with no Proxmox change and no secret value printed:
@@ -34,7 +74,8 @@ Twenty checks passed, with no Proxmox change and no secret value printed:
 - Branch `ansible-agent-dev`; `git diff HEAD --check` clean.
 - Tool pins read from `ansible/uv.lock`: `ansible-core` `2.21.6`, `ansible-lint`
   `26.11.1`, `yamllint` `1.38.0`, `pycdlib` `1.22.0`, `shellcheck-py` `0.11.0.1`;
-  `community.sops` `2.5.1`; local `sops 3.13.3`.
+  the then-installed SOPS collection pin (retired in evidence 37) and local
+  `sops 3.13.3`.
 - `sops filestatus secrets/secrets.json` → `{"encrypted":true}`; all four expected keys
   present and non-empty (names only).
 - SSH key relocation: `secrets/private/agent-dev_ed25519` is mode 0600 and its derived
@@ -232,7 +273,8 @@ State and absence proof, all read-only afterwards:
   `3 to add, 0 to change, 0 to destroy` — the expected plan for the user's fresh
   deployment.
 - Preserved local inputs: `secrets/private/age-key.txt` (0600), `.git`, `terraform/`,
-  `.tools/`, `tools/`; working tree clean.
+  `tools/`; working tree clean. The legacy repo-local controller directory present at
+  that time was retired in evidence 37.
 - Secret scan of the captured artifacts: 3 secret values scanned, 0 matches; pattern
   scan for age keys, `PVEAPIToken`, private-key markers, `sops:`, `age1` and
   `password` also 0 matches.
@@ -255,8 +297,8 @@ guest passed these checks after one hard reset (32), and 3/3 later cold boots pa
 | Terraform image/seed/VM/guards | Yes | Applied in place (22); plan exit 0 (24); guarded replacement once with guards restored (30); full teardown with guards restored in code only (36) |
 | NoCloud seed (pycdlib, CIDATA) | Yes | Built, reopened and consumed on boot (22); `ide3` only on fresh VM (30) |
 | Ansible Debian snapshot, kernel, XFCE, LightDM, OpenCode, T3 | Yes | Converged twice, `changed=0` (23–29); fresh `ok=54 changed=33` then `ok=46 changed=0` (32) |
-| Unified deploy and readiness scripts | Yes | Readiness path used; wrapper unchanged and still refuses destructive plans |
-| Secrets layout, controller lookup, key handling | Yes | `sops filestatus`, key match, secret scans 0 hits |
+| Unified deploy and readiness scripts | Yes | Readiness path used; wrapper preflight/seed/plan path exercised without apply and still refuses destructive plans (37) |
+| Secrets layout, controller environment, key handling | Yes | `sops filestatus`, exec-env presence check, key match, secret scans 0 hits (20, 37) |
 | cloud-init schema/status on a booted guest | Yes | done + valid (22, 32) |
 | qemu-guest-agent active | Yes | Active (22, 32) |
 | Ansible first run and second `changed=0` | Yes | `ok=33 changed=12` then `changed=0` (23); `ok=54 changed=33` then `ok=46 changed=0` (32) |
@@ -305,6 +347,8 @@ not part of the current Ansible design.
 
 ## Open follow-ups
 
+- Install Terraform, uv and SOPS as `PATH` applications (SOPS is absent on this host
+  after evidence 37), then run `uv sync --project ansible --locked` before any wrapper.
 - Execute the clean-slate deployment from `README.md` section 4 (the state is empty and
   awaits the user's run), then complete a genuinely zero-touch first-boot acceptance.
   If SSH times out, stop and diagnose from the console/evidence instead of re-applying.

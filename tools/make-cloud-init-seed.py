@@ -17,9 +17,9 @@ Requirements honoured here:
   contents are verified without a privileged mount;
 * a ``.sha256`` sidecar is published next to the ISO.
 
-Run through the locked controller environment:
+Run through the locked controller environment (dependencies must already be synced):
 
-    uv run --project ansible python tools/make-cloud-init-seed.py
+    uv run --project ansible --locked --no-sync python tools/make-cloud-init-seed.py
 """
 
 from __future__ import annotations

@@ -34,7 +34,8 @@ gateway and DNS. Terraform decodes it; Ansible uses it directly as its inventory
 
 ```text
 tools/deploy-agent-dev.sh
-  -> tools/bootstrap-tools.sh        pinned controller tools + seed ISO
+  -> preflight                       terraform/uv/sops on PATH + synced uv environment
+  -> seed ISO                        regenerate and verify with the locked uv Python
   -> terraform plan                  saved to build/agent-dev.tfplan
   -> no changes                      continue
   -> changes, no --apply             print plan and stop for review
@@ -101,14 +102,19 @@ the VM.
 The Ansible controller runs on the desktop:
 
 - `uv` project with `ansible/uv.lock`: `ansible-core` `2.21.6`, `pycdlib` `1.22.0`.
-- `community.sops` `2.5.1` in `.tools/ansible/collections`.
-- Project-local SOPS `3.13.3` in `.tools/bin`, SHA256-pinned.
+- User-installed `PATH` applications: Terraform `1.17.2` (provider `bpg/proxmox`
+  `0.123.1`), uv `0.13.9`, SOPS `3.13.3`.
 - Dev checks: `ansible-lint` `26.11.1`, `yamllint` `1.38.0`, `shellcheck-py` `0.11.0.1`.
-- Terraform `1.17.2`; provider `bpg/proxmox` `0.123.1`.
+- No Ansible collection dependency, repo-local SOPS binary or repo-local tool tree.
 
-Nothing is installed system-wide, and the guest needs only Python and SSH. `tools/ansible.sh`
-sets `UV_PROJECT_ENVIRONMENT`, `ANSIBLE_CONFIG`, `ANSIBLE_COLLECTIONS_PATH` and
-`SOPS_AGE_KEY_FILE`, then runs `uv run --project ansible --locked ansible-playbook`.
+The project installs nothing system-wide; Terraform, uv and SOPS are the user's own
+`PATH` applications, and the guest needs only Python and SSH. Python and Ansible
+dependencies are synced explicitly with `uv sync --project ansible --locked`
+into the standard `ansible/.venv`. `tools/ansible.sh` sets `ANSIBLE_CONFIG` only, then
+runs `tools/with-secrets.sh uv run --project ansible --locked --no-sync ansible-playbook`.
+Thus SOPS decrypts on the desktop into the controller process environment, the playbook
+reads only `NEURALWATT_API_KEY`, and a missing environment fails with a sync hint instead
+of downloading anything.
 
 Ansible owns the Debian package archive pin, XFCE/LightDM, OpenCode, T3, systemd units,
 configuration files and the delivered credential. It does not create or destroy
@@ -150,11 +156,13 @@ infrastructure.
   key is committed in `inventory/agent-dev.pub`.
 - The deprecated `secrets/private/legacy/` directory was deleted after verification.
 
-Decryption is controller-only. `tools/with-secrets.sh` passes decrypted values to Terraform
-through the process environment; it never prints them. Ansible uses the `community.sops`
-lookup with `from_json`, asserts a non-empty key, and copies only `NEURALWATT_API_KEY` over
-SSH to `/home/agent/.config/opencode/neuralwatt.key` (owner `agent`, mode 0600, no trailing
+Decryption is controller-only. `tools/with-secrets.sh` requires SOPS on `PATH` and passes
+decrypted values to Terraform and Ansible through the process environment; it never prints
+them. Ansible uses the built-in `env` lookup for exactly one value, asserts it is non-empty,
+and copies only `NEURALWATT_API_KEY` over SSH to
+`/home/agent/.config/opencode/neuralwatt.key` (owner `agent`, mode 0600, no trailing
 newline, `no_log`). The age key, full JSON and Proxmox credentials never reach the guest.
+Ansible needs no SOPS collection and the repository holds no controller SOPS binary.
 
 Back up `secrets/private/` offline. It is the only recovery root and is not in Git.
 
@@ -180,7 +188,10 @@ Back up `secrets/private/` offline. It is the only recovery root and is not in G
 Evidence 20 covers static checks: pins, SOPS state, key handling, snapshot availability,
 artifact hashes, seed construction/verification, inventory parsing, playbook syntax/lint,
 shell checks and Python compilation. Evidence 21 recorded the pre-apply plan of `1 to add,
-1 to change, 0 to destroy`.
+1 to change, 0 to destroy`. Evidence 37 covers the controller-dependency refactor: no
+bootstrap/downloader, no repo-local controller tree, no Ansible SOPS collection,
+`PATH`-supplied SOPS, the locked `--no-sync` uv wrappers, and a non-executing plan of
+exactly `3 to add, 0 to change, 0 to destroy`.
 
 The guest was live-verified across evidence 22–29 and the rebuilt guest across 30–34.
 These are historical results: the guest was destroyed afterwards (35–36), so they prove

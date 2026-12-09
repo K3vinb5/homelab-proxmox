@@ -34,8 +34,8 @@ build/
 result
 result-*
 
-# Controller tool tree: uv cache/venv, pinned SOPS, Ansible collections, downloads
-.tools/
+# Controller tool tree: the standard uv project environment (the legacy repo-local
+# controller directory was retired and must not be recreated)
 ansible/.venv/
 
 # Ansible and Python working state

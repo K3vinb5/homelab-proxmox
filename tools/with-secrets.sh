@@ -9,7 +9,6 @@
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-sops_bin=$repo_root/.tools/bin/sops
 age_key=$repo_root/secrets/private/age-key.txt
 secrets_file=$repo_root/secrets/secrets.json
 
@@ -18,12 +17,19 @@ if [ "$#" -eq 0 ]; then
   exit 2
 fi
 
-for f in "$sops_bin" "$age_key" "$secrets_file"; do
-  if [ ! -f "$f" ]; then
-    echo "error: required file missing: $f (run tools/bootstrap-tools.sh)" >&2
-    exit 1
-  fi
-done
+if ! sops_bin=$(command -v sops); then
+  echo "error: sops not found on PATH; install SOPS 3.13.x with your OS package manager" >&2
+  exit 1
+fi
+
+if [ ! -f "$age_key" ]; then
+  echo "error: required file missing: $age_key (restore secrets/private/ from your offline backup)" >&2
+  exit 1
+fi
+if [ ! -f "$secrets_file" ]; then
+  echo "error: required file missing: $secrets_file (restore the tracked SOPS ciphertext)" >&2
+  exit 1
+fi
 if [ "$(stat -c %a "$age_key")" != "600" ]; then
   echo "error: $age_key must be mode 0600" >&2
   exit 1

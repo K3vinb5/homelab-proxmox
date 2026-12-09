@@ -48,23 +48,48 @@ schema validation, and checks `qemu-guest-agent` before Ansible.
 
 ## 2. Prerequisites
 
-Run everything from the repository root. You need:
+Run everything from the repository root. Controller dependencies are ordinary
+applications on `PATH`; the project does not download, vendor or bootstrap them. The
+tested versions are:
 
-- **Terraform `1.17.2`** on `PATH`; `tools/terraform version` should report provider
-  `bpg/proxmox 0.123.1`. Always use `tools/terraform`, not bare `terraform`.
-- **`uv`, `git` and `curl`** on the desktop. `uv` supplies the locked Ansible and
-  seed-builder environment.
+| Application | Tested version | Role |
+| --- | --- | --- |
+| Terraform | 1.17.2 | `tools/terraform` wraps it; `required_version` and the provider lock in `terraform/` remain the compatibility mechanism |
+| uv | 0.13.9 | creates and runs the locked Python/Ansible environment from `ansible/uv.lock` |
+| SOPS | 3.13.3 | decrypts `secrets/secrets.json` on the desktop only |
+
+Install those three with your OS package manager or the vendor's documented installer.
+Terraform's `required_version` (`>= 1.9.0`) and `terraform/.terraform.lock.hcl` stay the
+compatibility gate for the provider, so a version outside the tested row is a
+documented mismatch rather than a silently accepted one.
+
+Then, once per clone, sync the controller's Python and Ansible dependencies explicitly.
+`ansible/uv.lock` pins this installation:
+
+```sh
+uv sync --project ansible --locked
+```
+
+Build and verify the seed ISO with that same locked environment:
+
+```sh
+uv run --project ansible --locked --no-sync python tools/make-cloud-init-seed.py
+sha256sum -c build/agent-dev-seed.iso.sha256
+```
+
+`--no-sync` is mandatory in the wrappers and commands here: a missing environment must
+fail with a clear message instead of downloading implicitly. No system Nix, Ansible,
+SOPS or Python packages are installed or required beyond the three applications above.
+
+You also need:
+
+- **`git` and `sha256sum`** for the checkout and artifact verification.
 - **Proxmox API access** to `https://192.168.1.210:8006/` with the token stored in
   SOPS. The host needs node `pve`, `local` storage accepting `import` + `iso`,
   `local-lvm`, and `vmbr0`.
 - **A router reservation** for `192.168.1.211` on MAC `02:ad:de:00:00:64` before
   any apply. The address is static inside the guest.
 - **The private inputs** below, restored from your offline backup.
-
-Controller tooling is **project-local**. `tools/bootstrap-tools.sh` installs pinned
-SOPS, the locked `uv` environment, the `community.sops` collection and the seed ISO
-under `.tools/` and `build/`. No system Nix, Ansible, SOPS or Python packages are
-required or installed by this project.
 
 Terraform state lives at `terraform/terraform.tfstate` (mode `0600`, Git-ignored). It
 is **local only and not remotely backed up**; do not run concurrent applies. The
@@ -87,10 +112,10 @@ inside plans are relative to `terraform/` (the repo-root plan is
 separately and offline. Anyone holding the age key and the ciphertext can decrypt
 every secret in the file.
 
-Safe edit command, after `tools/bootstrap-tools.sh` has installed SOPS:
+Safe edit command (SOPS is installed on `PATH` per section 2):
 
 ```sh
-SOPS_AGE_KEY_FILE=secrets/private/age-key.txt .tools/bin/sops edit secrets/secrets.json
+SOPS_AGE_KEY_FILE=secrets/private/age-key.txt sops edit secrets/secrets.json
 ```
 
 Do not run `sops decrypt` casually: it prints plaintext to the terminal. Treat that
@@ -103,11 +128,13 @@ documentation.
 2. **Terraform** receives only the Proxmox environment variables, injected by
    `tools/terraform` → `tools/with-secrets.sh`; credentials stay out of HCL, state
    config, shell history and logs.
-3. **Ansible** reads the same ciphertext with the `community.sops` lookup and
-   delivers exactly one value: `NEURALWATT_API_KEY`, written over SSH to
-   `/home/agent/.config/opencode/neuralwatt.key` as `agent`, mode `0600`, with no
-   trailing newline and `no_log`.
-4. The age key, the full JSON and the Proxmox token **never leave the desktop**.
+3. **Ansible** gets the same decrypted values only in its controller process
+   environment, through `tools/ansible.sh` → `tools/with-secrets.sh`. The built-in
+   `env` lookup reads exactly one value, `NEURALWATT_API_KEY`, and delivers it over
+   SSH to `/home/agent/.config/opencode/neuralwatt.key` as `agent`, mode `0600`, with
+   no trailing newline and `no_log`.
+4. The age key and full JSON **never leave the desktop**. The Proxmox token is sent
+   only to the Proxmox API for authentication and is never delivered to the guest.
    OpenCode reads its key through `{file:/home/agent/.config/opencode/neuralwatt.key}`;
    T3 drives OpenCode with that config.
 
@@ -121,32 +148,30 @@ cached image, so a full run creates exactly three resources:
 - `proxmox_virtual_environment_vm.agent_dev` — VM 100 with `ide3` as the only seed
   device.
 
-Commands, from the repository root, after restoring `secrets/private/`:
+Commands, from the repository root, after the section 2 one-time setup and restoring
+`secrets/private/`:
 
 ```sh
-# 1. Install pinned controller tools, collection and seed ISO (idempotent).
-tools/bootstrap-tools.sh
-
-# 2. The bootstrap already built the seed via tools/make-cloud-init-seed.py; there is
-#    no separate seed command. Verify the artifact it produced.
+# 1. Generate the seed ISO with the locked environment and verify its sidecar.
+uv run --project ansible --locked --no-sync python tools/make-cloud-init-seed.py
 sha256sum -c build/agent-dev-seed.iso.sha256
 
-# 3. Save a plan for review. Expected on the current empty state: exactly
+# 2. Save a plan for review. Expected on the current empty state: exactly
 #    "3 to add, 0 to change, 0 to destroy".
 tools/terraform plan -input=false -out=../build/agent-dev.tfplan
 
-# 4. Read the saved plan itself (not a re-plan): confirm the three creates and
+# 3. Read the saved plan itself (not a re-plan): confirm the three creates and
 #    zero destroys/replacements.
 tools/terraform show ../build/agent-dev.tfplan
 
-# 5. Apply exactly that reviewed plan.
+# 4. Apply exactly that reviewed plan.
 tools/terraform apply -input=false ../build/agent-dev.tfplan
 
-# 6. Wait for cloud-init and SSH, then converge with Ansible. --replace-host-key is
+# 5. Wait for cloud-init and SSH, then converge with Ansible. --replace-host-key is
 #    correct here because this is a brand-new VM with a new host key.
 tools/provision-agent-dev.sh --replace-host-key
 
-# 7. Converge again; this must report changed=0. Then run the verification
+# 6. Converge again; this must report changed=0. Then run the verification
 #    playbooks from section 5.
 tools/ansible.sh
 ```
@@ -175,7 +200,7 @@ Expected results:
 
 ### The one-time first-boot anomaly
 
-If step 6 times out waiting for SSH, **do not repeatedly apply or destroy.** There is
+If step 5 times out waiting for SSH, **do not repeatedly apply or destroy.** There is
 no evidence that retrying helps, and each retry costs another disk and boot cycle.
 Instead:
 
@@ -194,7 +219,8 @@ section 9.
 ### Convenience wrapper (optional)
 
 The individual commands above are the learning path. Once you understand them,
-`tools/deploy-agent-dev.sh` runs bootstrap, saves a plan, and then:
+`tools/deploy-agent-dev.sh` checks the `PATH` applications and the synced uv
+environment, regenerates and verifies the seed ISO, saves a plan, and then:
 
 - **no changes** → continues to readiness and Ansible;
 - **changes without `--apply`** → prints the saved plan and stops;
@@ -203,7 +229,7 @@ The individual commands above are the learning path. Once you understand them,
 
 On today's empty state the plan is three creates with no deletes or replacements, so
 `tools/deploy-agent-dev.sh --apply --replace-host-key` is the one-shot equivalent of
-steps 1–7. It is a convenience over the reviewed plan path, not a replacement for
+steps 1–6. It is a convenience over the reviewed plan path, not a replacement for
 reviewing it. The wrapper refuses any plan containing a delete or replacement, never
 passes `-replace`, and never disables Proxmox protection or `prevent_destroy`.
 
@@ -255,7 +281,9 @@ configuration or environment.
 Ansible is the normal owner of guest state.
 
 1. Edit the Ansible source: `ansible/playbooks/agent-dev.yml`,
-   `ansible/vars/main.yml`, `ansible/files/` or `ansible/templates/`.
+   `ansible/vars/main.yml`, `ansible/files/` or `ansible/templates/`. If you change
+   `ansible/pyproject.toml` or `ansible/uv.lock`, re-run
+   `uv sync --project ansible --locked` first; the wrappers never sync implicitly.
 2. Converge: `tools/ansible.sh`.
 3. Re-run the verification playbooks from section 5.
 

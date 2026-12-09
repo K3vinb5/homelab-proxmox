@@ -2,14 +2,17 @@
 # Single operator entrypoint for agent-dev.
 #
 # Flow, in order:
-#   1. tools/bootstrap-tools.sh     locked controller tools, pinned SOPS, the
-#                                  community.sops collection, and the NoCloud seed ISO
-#   2. terraform plan              saved to build/agent-dev.tfplan with -input=false
-#   3. decision                    no changes -> continue; changes without --apply ->
-#                                  print the saved plan and stop for review; changes
-#                                  with --apply -> apply that saved plan (TTY required)
-#   4. tools/provision-agent-dev.sh bounded SSH wait, cloud-init status/schema,
-#                                  qemu-guest-agent assertion, then Ansible
+#   1. preflight      Terraform, uv and SOPS must already be on PATH, and the locked
+#                     uv environment must already be synced (uv sync --project ansible
+#                     --locked); nothing is installed or downloaded here
+#   2. seed           regenerate and SHA256-verify the NoCloud seed ISO with the locked
+#                     uv Python and pycdlib
+#   3. terraform plan saved to build/agent-dev.tfplan with -input=false
+#   4. decision       no changes -> continue; changes without --apply -> print the saved
+#                     plan and stop for review; changes with --apply -> apply that saved
+#                     plan (TTY required)
+#   5. provision      tools/provision-agent-dev.sh bounded SSH wait, cloud-init status/
+#                     schema, qemu-guest-agent assertion, then Ansible
 #
 # Safety: the plan is refused if it deletes or replaces any resource. This wrapper
 # never passes -replace, never disables Proxmox protection or prevent_destroy, and
@@ -29,6 +32,7 @@ repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 build_dir=$repo_root/build
 plan_file=$build_dir/agent-dev.tfplan
 plan_json=$build_dir/agent-dev.tfplan.json
+seed_sidecar=$build_dir/agent-dev-seed.iso.sha256
 
 apply=0
 provision_args=()
@@ -38,7 +42,7 @@ for arg in "$@"; do
     --apply) apply=1 ;;
     --replace-host-key) provision_args+=(--replace-host-key) ;;
     -h | --help)
-      sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -55,8 +59,28 @@ if [ "$apply" -eq 1 ]; then
   fi
 fi
 
-echo "== bootstrap controller tools and seed"
-"$repo_root/tools/bootstrap-tools.sh"
+require_cmd() {
+  local name=$1 hint=$2
+  if ! command -v "$name" >/dev/null 2>&1; then
+    echo "error: $name not found on PATH; $hint" >&2
+    exit 1
+  fi
+}
+
+echo "== preflight controller dependencies (PATH applications and locked uv environment)"
+require_cmd terraform "install Terraform 1.17.x with your OS package manager (README section 2)"
+require_cmd uv "install uv with your OS package manager (README section 2)"
+require_cmd sops "install SOPS 3.13.x with your OS package manager (README section 2)"
+
+uv_python=(uv run --project "$repo_root/ansible" --locked --no-sync python)
+if ! "${uv_python[@]}" -c 'import ansible, pycdlib' >/dev/null 2>&1; then
+  echo "error: Python dependencies are not synced; run: uv sync --project ansible --locked" >&2
+  exit 1
+fi
+
+echo "== generate and verify the NoCloud seed ISO"
+"${uv_python[@]}" "$repo_root/tools/make-cloud-init-seed.py"
+sha256sum -c "$seed_sidecar"
 
 mkdir -p "$build_dir"
 rm -f "$plan_file" "$plan_json"
@@ -81,7 +105,7 @@ case "$plan_rc" in
     "$repo_root/tools/terraform" show -json "$plan_file" >"$plan_json"
     chmod 600 "$plan_json"
 
-    bad_changes=$(python3 - "$plan_json" <<'PY'
+    bad_changes=$("${uv_python[@]}" - "$plan_json" <<'PY'
 import json
 import sys
 

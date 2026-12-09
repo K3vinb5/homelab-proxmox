@@ -363,20 +363,22 @@
         group: agent
         mode: "0755"
 
-    - name: Load SOPS secrets (never logged)
+    # tools/ansible.sh decrypts secrets/secrets.json on the desktop with
+    # tools/with-secrets.sh and exposes the values only in this controller process.
+    # Ansible reads exactly one decrypted variable, the guest runtime credential; no
+    # task consumes the Proxmox values, and the age key content never enters the
+    # environment (only its file path does).
+    - name: Read the single runtime credential from the controller environment (never logged)
       ansible.builtin.set_fact:
-        agent_dev_secrets: >-
-          {{ lookup('community.sops.sops', sops_file,
-             input_type='json', output_type='json') | from_json }}
-      vars:
-        sops_file: "{{ playbook_dir }}/../../secrets/secrets.json"
+        agent_dev_secrets:
+          NEURALWATT_API_KEY: "{{ lookup('ansible.builtin.env', 'NEURALWATT_API_KEY') }}"
       no_log: true
 
     - name: Require a non-empty Neuralwatt key
       ansible.builtin.assert:
         that:
           - agent_dev_secrets.NEURALWATT_API_KEY | default('') | length > 0
-        fail_msg: NEURALWATT_API_KEY is missing or empty in secrets/secrets.json
+        fail_msg: NEURALWATT_API_KEY is missing or empty in the controller environment
         quiet: true
       no_log: true
 
