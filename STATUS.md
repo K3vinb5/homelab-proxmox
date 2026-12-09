@@ -1,6 +1,6 @@
 # STATUS
 
-Last executed: 2026-11-26 (evidence 20–36). Branch `ansible-agent-dev`.
+Last executed: 2026-12-09 (evidence 37–44). Branch `ansible-agent-dev`.
 Machine: desktop → Proxmox VE 9.2.41 `pve` at `https://192.168.1.210:8006/`.
 
 Current target: one Debian 13 `agent-dev` guest managed by Terraform for infrastructure,
@@ -8,24 +8,55 @@ an API-only NoCloud seed for first boot, and Ansible for packages, files and ser
 OpenCode `2.4.1` and T3 `0.1.12` are required default tools; XFCE on X11 is the mandatory
 graphical sandbox; SOPS + age is the single secret source.
 
-**The current deployment is intentionally empty.** At the user's request the whole
-stack was torn down on 2026-11-26 (evidence 35–36): VM 100 and its disk, the NoCloud
-seed ISO and the cached Debian image were destroyed, Terraform state holds zero
-resources (serial 23), and a read-only API check proved every guest/image/ISO volume
-absent. The deletion guards are restored in the code tree with no final apply, so the
-next plan is exactly `3 to add, 0 to change, 0 to destroy`. No guest exists until the
-user runs the deployment guide themselves.
+**The stack is deployed right now.** On 2026-12-09 a user-approved guided first run
+created exactly the three resources from the empty state, the first boot reached SSH and
+cloud-init with **no reset**, Ansible converged and became idempotent, both verification
+playbooks passed with a real GUI screenshot, a bounded provider request returned exact
+`PROVIDER_OK`, and the final plan is `No changes` with `protection = true` (evidence
+38–44). See the dated section below for the counts.
 
-The implementation itself was **functionally verified earlier** on a real guest
-(evidence 22–34): standard kernel only, XFCE/X11 with observed input and a real
-screenshot, T3 and OpenCode running, provider request answered, SSH key-only with no
-root login, idempotent Ansible, zero failed units, and a clean Terraform plan. A
-guarded from-scratch replacement was executed once (evidence 30–34) and the rebuilt
-guest passed full Ansible, verification, GUI, provider and cold-boot checks **after
-one hard reset**. That evidence is proof of the code and of past running services, not
-of a currently running service. The very first boot did not reach cloud-init/SSH on its
-own, so **zero-touch first-boot acceptance remains open** — the caveat now applies to
-the user's upcoming deployment.
+The code had been functionally verified earlier (evidence 22–34), then fully torn down at
+the user's request (35–36), and redeployed from that empty state on 2026-12-09. The
+2026-11-26 first-boot stall remains historical: it did **not** recur on 2026-12-09, but
+it was never root-caused, so a fresh boot can still fail and must be diagnosed rather
+than retried blindly.
+
+## 2026-12-09 — User-approved guided deployment (evidence 38–44)
+
+One guided first run from the empty state, with no manual reset, no second apply and no
+guard edit:
+
+- **Plan (38):** `tools/terraform plan -input=false -out=../build/agent-dev.tfplan`
+  exited 2 with exactly `3 to add, 0 to change, 0 to destroy`; saved plan and a
+  sanitized text copy are kept.
+- **Apply (39):** `tools/terraform apply -input=false ../build/agent-dev.tfplan` →
+  `Apply complete! Resources: 3 added, 0 changed, 0 destroyed.` VM 100, seed ISO
+  `agent-dev-seed-de86dae0cd4089a3.iso`, image
+  `debian-13-genericcloud-amd64-20261123-2671.qcow2`.
+- **First provision (40):** `tools/provision-agent-dev.sh --replace-host-key` exited 0
+  in ~4 minutes: SSH reachable, cloud-init `status: done`,
+  `Valid schema /var/lib/cloud/instance/user-data.txt`, `qemu-guest-agent: active`.
+  First Ansible run `ok=54 changed=33 unreachable=0 failed=0 skipped=0`; the conditional
+  "Reboot once when the standard kernel install or the cloud kernel removal changed" task
+  fired, and the post-reboot single-kernel/driver checks passed. No reset was needed.
+- **Second Ansible (41):** `ok=46 changed=0 unreachable=0 failed=0 skipped=5`; the reboot
+  task was skipped and `boot_id` was `f2b222d6-4a3f-4bab-95fc-b57c3ecde8f6` before and
+  after (uptime 2361 s → 2392 s), running kernel `6.12.118+deb13-amd64` unchanged.
+- **Core verification (42):** exit 0, `ok=19 changed=0 failed=0`. OpenCode `2.4.1`, T3
+  `0.1.12`; T3 listening only on `127.0.0.1:3773`; key-only SSH asserted; graphical
+  default target; managed file modes and the guard-keyed credential indirection asserted;
+  eth0 `192.168.1.211/24`.
+- **GUI verification (42):** exit 0, `ok=31 changed=2 failed=0`. Real 1280x800 screenshot
+  `42-xfce-guided.png` (mode 0600) shows the XFCE desktop and the `HOMELAB_GUI_PROOF`
+  terminal with typed `printf 'GUI_INPUT_OK\n'` and printed `GUI_INPUT_OK`; window
+  `20971523` was present before input and gone after `exit`.
+- **Provider check (43):** exit 0; stdout exactly `PROVIDER_OK`; stderr only
+  `> build · mimo-v2.6-pro`.
+- **Final plan and state (44):** `tools/terraform plan -detailed-exitcode -input=false`
+  exit 0 with `No changes. Your infrastructure matches the configuration.`;
+  `tools/terraform state list` returns exactly the three resources; VM `protection =
+  true`, `on_boot = true`, `started = true`; state serial 27. Secret scans of all
+  captured evidence found 0 matches.
 
 ## 2026-12-09 — Controller dependencies moved to user-installed PATH apps (evidence 37)
 
@@ -279,39 +310,41 @@ State and absence proof, all read-only afterwards:
   scan for age keys, `PVEAPIToken`, private-key markers, `sops:`, `age1` and
   `password` also 0 matches.
 
-## Historical full verification (evidence 25–34, before the teardown)
+## Earlier full verification (evidence 25–34, before the teardown)
 
-These results are proof of the code and of the guest as it then existed; they are not
-current running services. Standard kernel only; XFCE/X11 active; no locker process; T3
-`0.1.12` on loopback `3773`; OpenCode `2.4.1` with a provider request returning exact
-`PROVIDER_OK`; SSH key-only with no root login; `qemu-guest-agent` active; zero failed
-units; Terraform plan no changes; protection `true`; secret scans 0 hits. The rebuilt
-guest passed these checks after one hard reset (32), and 3/3 later cold boots passed
-(34). Zero-touch first boot remains open because the first boot needed that reset.
+These results prove the code and the guest as it then existed; the equivalent checks were
+re-run on the current guest on 2026-12-09 (evidence 40–43). Standard kernel only;
+XFCE/X11 active; no locker process; T3 `0.1.12` on loopback `3773`; OpenCode `2.4.1`
+with a provider request returning exact `PROVIDER_OK`; SSH key-only with no root login;
+`qemu-guest-agent` active; zero failed units; Terraform plan no changes; protection
+`true`; secret scans 0 hits. The rebuilt guest passed these checks after one hard reset
+(32), and 3/3 later cold boots passed (34). That reset is why the first-boot stall stays
+an explained-once, never-root-caused caveat; the 2026-12-09 boot did not need one.
 
 ## Verification status
 
 | Item | Implemented | Verified |
 | --- | --- | --- |
-| Deployed infrastructure right now | No — intentionally empty | 0 resources; VM/ISO/import absent by read-only API; final plan 3 to add (36) |
-| Terraform image/seed/VM/guards | Yes | Applied in place (22); plan exit 0 (24); guarded replacement once with guards restored (30); full teardown with guards restored in code only (36) |
-| NoCloud seed (pycdlib, CIDATA) | Yes | Built, reopened and consumed on boot (22); `ide3` only on fresh VM (30) |
-| Ansible Debian snapshot, kernel, XFCE, LightDM, OpenCode, T3 | Yes | Converged twice, `changed=0` (23–29); fresh `ok=54 changed=33` then `ok=46 changed=0` (32) |
-| Unified deploy and readiness scripts | Yes | Readiness path used; wrapper preflight/seed/plan path exercised without apply and still refuses destructive plans (37) |
-| Secrets layout, controller environment, key handling | Yes | `sops filestatus`, exec-env presence check, key match, secret scans 0 hits (20, 37) |
-| cloud-init schema/status on a booted guest | Yes | done + valid (22, 32) |
-| qemu-guest-agent active | Yes | Active (22, 32) |
-| Ansible first run and second `changed=0` | Yes | `ok=33 changed=12` then `changed=0` (23); `ok=54 changed=33` then `ok=46 changed=0` (32) |
-| XFCE session, input effect, non-blank screenshot | Yes | Real screenshots 28, 29 and `32-xfce-rebuilt.png`; window-gone proof |
-| T3 loopback listener and policy | Yes | `127.0.0.1:3773` active (23, 32) |
-| OpenCode provider-authenticated request | Yes | Exact `PROVIDER_OK` (26, 32); bounded 180 s |
-| Zero failed services | Yes | 0 failed units (25, 28, 32, 34) |
+| Deployed infrastructure right now | Yes | 3 resources (VM 100, seed ISO, image); state serial 27; plan exit 0 `No changes`; `protection = true` (44) |
+| Terraform image/seed/VM/guards | Yes | Applied in place (22); plan exit 0 (24); guarded replacement once (30); full teardown then redeploy 3 added (36, 38–39) |
+| NoCloud seed (pycdlib, CIDATA) | Yes | Built, reopened and consumed on boot (22, 32, 40); fresh VM has `ide3` only (30, 40) |
+| Ansible Debian snapshot, kernel, XFCE, LightDM, OpenCode, T3 | Yes | Converged twice, `changed=0` (23–29); guided run `ok=54 changed=33` then `ok=46 changed=0` (40–41) |
+| Unified deploy and readiness scripts | Yes | Guided run used plan/apply/readiness end to end (38–41); wrapper preflight path exercised without apply (37) |
+| Secrets layout, controller environment, key handling | Yes | `sops filestatus`, exec-env presence check, key match, secret scans 0 hits (20, 37, 44) |
+| cloud-init schema/status on a booted guest | Yes | done + valid (22, 32, 40) |
+| qemu-guest-agent active | Yes | Active (22, 32, 40) |
+| Ansible first run and second `changed=0` | Yes | `ok=33 changed=12` then `changed=0` (23); `ok=54 changed=33` then `ok=46 changed=0` (32, 41) |
+| XFCE session, input effect, non-blank screenshot | Yes | Real screenshots 28, 29, `32-xfce-rebuilt.png` and `42-xfce-guided.png`; window-gone proof |
+| T3 loopback listener and policy | Yes | `127.0.0.1:3773` active (23, 32, 42) |
+| OpenCode provider-authenticated request | Yes | Exact `PROVIDER_OK` (26, 32, 43); bounded 180 s |
+| Zero failed services | Yes | 0 failed units (25, 28, 32, 34, 42) |
 | Three guarded replacement applies | Yes | Unprotect 0/1/0, replace 1/0/1, reprotect 0/1/0; final plan 0, protection true, destroy plan rejected (30) |
-| Three guarded teardown applies | Yes | Unprotect 0/1/0, destroy exactly 0/0/3 (VM+disk, seed, image), guards restored in code only (36) |
-| Zero-touch first boot | Implemented | **Not achieved**: one hard reset required before cloud-init/SSH (30–31); caveat open for the user's deployment |
-| Cold boots on the rebuilt guest | Yes | 3/3 passed, SSH ~12.2–12.4 s, cloud-init ~12.7–12.8 s (34) |
+| Three guarded teardown applies | Yes | Unprotect 0/1/0, destroy exactly 0/0/3, guards restored in code only (36); superseded by the 2026-12-09 redeploy (38–39) |
+| Unattended first boot | Yes | 2026-12-09: SSH, cloud-init `done`, schema valid and guest agent active with no reset (40) |
+| Fresh-boot stall root cause | Not found | Did not recur on 2026-12-09 (40); unexplained historical failure (30–31) |
+| Cold boots on the earlier rebuilt guest | Yes | 3/3 passed, SSH ~12.2–12.4 s, cloud-init ~12.7–12.8 s (34) |
 | Destroy/rebuild drill | Executed once | Full checks passed post-reset (30–32); repeat testing stopped by user |
-| Full teardown and clean-slate state | Yes | 8e1745d/6baec71/b260dda; state empty, API absence proven, final plan 3 to add (36) |
+| Full teardown and clean-slate state | Historical | 8e1745d/6baec71/b260dda; state was empty and API absence proven (36); now redeployed |
 
 ## History — NixOS route abandoned before deployment (evidence 12–19)
 
@@ -327,16 +360,18 @@ not part of the current Ansible design.
 - Proxmox deletion protection defaults to true; Terraform keeps
   `prevent_destroy = true`. After the replacement drill, the final plan was exit 0,
   live/state protection was `true`, and a `plan -destroy` was rejected (evidence 30).
-  After the teardown, both guards were restored in the code tree with no further apply;
-  the current plan is exit 2 with exactly 3 to add and 0 to destroy (evidence 36).
+  After the 2026-12-09 redeploy the final plan is exit 0 `No changes`, state and live
+  protection are `true`, and `tools/terraform plan -destroy` remains rejected by
+  `prevent_destroy` (evidence 44).
 - `tools/deploy-agent-dev.sh` refuses any plan containing deletes or replacements and
   never passes `-replace`; the destructive three-apply replacement remains a separate,
   manually reviewed workflow.
-- The legacy cloud-init `ignore_changes` exception is retained. On the rebuilt VM only
-  `ide3` exists (`ide2` absent), so the exception is inert there (evidence 30).
+- The legacy cloud-init `ignore_changes` exception is retained. On the current VM only
+  `ide3` exists (`ide2` absent), so the exception is inert (evidence 30, 40).
 - State: `terraform/terraform.tfstate` plus backup, mode 0600, Git-ignored. Local backend,
-  no locking; concurrent applies are unsafe. Current state is empty: `serial=23`,
-  `resources=[]` (evidence 36).
+  no locking; concurrent applies are unsafe. Current state holds the three deployed
+  resources at serial 27 (evidence 44). Because the only copy is local, **backing it up
+  stays an open requirement**: losing it would orphan the protected VM.
 - `secrets/private/` is Git-ignored and is the only copy of the age identity and active
   SSH private key. The user backs it up separately. It survived the teardown unchanged
   (age key still 0600).
@@ -347,14 +382,14 @@ not part of the current Ansible design.
 
 ## Open follow-ups
 
-- Install Terraform, uv and SOPS as `PATH` applications (SOPS is absent on this host
-  after evidence 37), then run `uv sync --project ansible --locked` before any wrapper.
-- Execute the clean-slate deployment from `README.md` section 4 (the state is empty and
-  awaits the user's run), then complete a genuinely zero-touch first-boot acceptance.
-  If SSH times out, stop and diagnose from the console/evidence instead of re-applying.
-- Eliminate or explain the intermittent fresh-first-boot stall (evidence 31). A hard
-  reset was once required; the implementation is functionally shown but the first boot
-  is not zero-touch. The user stopped further rebuild testing.
+- Keep Terraform, uv and SOPS installed as `PATH` applications (evidence 37) and keep
+  `ansible/.venv` synced with `uv sync --project ansible --locked` after lock changes.
+  All wrappers fail with a sync hint rather than downloading.
+- Back up the local Terraform state (`terraform/terraform.tfstate`, mode 0600) together
+  with `secrets/private/`. Both are single copies and Git-ignored.
+- Explain or eliminate the unexplained first-boot stall (evidence 30–31). It did not
+  recur on 2026-12-09 (40); if SSH times out, stop and diagnose from the console and
+  evidence instead of re-applying.
 - Test T3 desktop pairing. No pairing token has been minted.
 - Run a real idle soak if screen-lock behaviour under long idling must be proven; none was
   run.
@@ -412,3 +447,28 @@ not part of the current Ansible design.
   state `serial=23`, `resources=[]`; read-only API proof that VM 100, the ISO and the
   import volume are absent; final plan exit 2 with exactly 3 to add; final tree
   identical to `d447e3d`; 0 secret matches.
+- `37-controller-dependencies.log` — controller dependency refactor: no bootstrap or
+  repo-local tool tree, `PATH` SOPS, locked `--no-sync` uv wrappers, non-executing plan
+  of `3 to add, 0 to change, 0 to destroy`.
+- `38-guided-terraform-plan.log`, `38-guided-terraform-plan.json`,
+  `38-guided-terraform-plan.txt` — approved saved plan: exactly `3 to add, 0 to change,
+  0 to destroy`, with the three addresses and pinned artifact hashes; no secret value.
+- `39-guided-terraform-apply.log` — `Apply complete! Resources: 3 added, 0 changed,
+  0 destroyed.` (VM 100, seed ISO, Debian image).
+- `40-guided-first-provision.log` — `tools/provision-agent-dev.sh --replace-host-key`
+  exit 0: SSH reachable, cloud-init `done`, valid schema, `qemu-guest-agent: active`,
+  first Ansible `ok=54 changed=33 failed=0` with the one conditional kernel reboot; no
+  reset.
+- `41-guided-second-ansible.log`, `41-boot-before.txt`, `41-boot-after.txt` — second
+  Ansible `ok=46 changed=0 failed=0 skipped=5`; reboot task skipped; identical `boot_id`
+  `f2b222d6-…` with uptime 2361 s → 2392 s; kernel `6.12.118+deb13-amd64`.
+- `42-guided-verification-commands.log`, `42-guided-verify-core.log`,
+  `42-guided-verify-gui.log`, `42-xfce-guided.png` — core `ok=19 changed=0 failed=0`,
+  GUI `ok=31 changed=2 failed=0`; real 1280x800 screenshot with `GUI_INPUT_OK`; window
+  present before input and gone after `exit`.
+- `43-guided-provider.log`, `43-stdout.txt`, `43-stderr.txt` — bounded provider request
+  exit 0, stdout exactly `PROVIDER_OK`, stderr only the model build line.
+- `44-guided-final-plan.log`, `44-guided-state-list.log`,
+  `44-guided-state-protection.log`, `44-guided-final-and-docs.log` — final plan exit 0
+  `No changes`; state list shows exactly three resources; VM `protection = true`;
+  command log for this documentation/commit step.

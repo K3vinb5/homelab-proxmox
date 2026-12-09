@@ -1,20 +1,17 @@
 # Proxmox Infrastructure Specification
 
-Status: this file specifies the **intended target**. The implementation was functionally
-verified on a real `agent-dev` guest: standard kernel only, XFCE/X11 with observed input
-and a real screenshot, T3 and OpenCode running, provider request answered, SSH key-only
-with no root login, idempotent Ansible convergence, zero failed units and a clean
-Terraform plan (evidence 22–34). A guarded from-scratch replacement was executed once:
-unprotect, replace with the exact `-replace` target, reprotect, then full acceptance. It
-passed **after one hard Proxmox reset** on the first boot.
+Status: this file specifies the **intended target**, and the target is currently deployed.
+On 2026-12-09 a user-approved guided first run created the three resources, the first
+boot reached cloud-init and SSH unattended (no reset), Ansible converged and was
+idempotent on the second run, core and GUI verification passed with a real screenshot, a
+bounded provider request returned `PROVIDER_OK`, and the final plan is `No changes` with
+`protection = true` (evidence 38–44).
 
-The stack is **not deployed right now**. At the user's request it was fully torn down
-(evidence 35–36): VM 100 and its disk, the seed ISO and the cached image were destroyed,
-state holds zero resources, and the guards are restored in code. That evidence proves the
-code; it does not prove current running services. Deployment is left to the user from the
-empty state (`README.md` section 4). Three later cold boots passed on the previous guest,
-but a genuinely zero-touch first boot is still not proven, so that acceptance gate remains
-open for the user's deployment.
+Before that run the stack had been verified (evidence 22–34), replaced once under guard,
+and fully torn down at the user's request (35–36). The 2026-12-09 run rebuilt it from
+that empty state. The 2026-11-26 first-boot stall is historical: it did not recur on
+2026-12-09, but it was never root-caused, so a fresh boot can still fail and must be
+diagnosed rather than retried blindly.
 
 History: a NixOS route was abandoned before deployment after intermittent desktop
 read/hash failures (evidence 12–19). No NixOS image or runtime was delivered. That route
@@ -30,15 +27,15 @@ through `tools/terraform`, which injects the SOPS-managed provider environment.
 
 | Area | Intended target | Current implementation |
 | --- | --- | --- |
-| Deployed resources | Pinned Debian image, API-only seed ISO, one protected VM, declared in `terraform/` | **Intentionally none**: state `resources=[]`, serial 23; plan exit 2 with exactly 3 to add (36). Earlier in-place apply (22), plan exit 0 (24) and guarded replacement (30) prove the code |
-| Guest OS | Debian 13 genericcloud plus Ansible-managed configuration, standard kernel | **No guest running**; previously verified on standard kernel `6.12.118+deb13-amd64` only (28, 32) |
-| Bootstrap | One NoCloud CIDATA ISO on `ide3`; no `initialization {}`, snippets or provider SSH | Seed previously consumed on boot (22, 32); fresh VM had `ide3` only, `ide2` absent (30); first fresh boot needed one hard reset (31); the ISO is now destroyed with the stack (36) |
-| Post-boot configuration | Ansible owns packages, files, users and services | Previously converged twice in place (23–29); rebuilt guest `ok=54 changed=33` then `ok=46 changed=0` (32). Nothing to converge until the user deploys |
-| Default tools | XFCE on X11, LightDM autologin, OpenCode 2.4.1, T3 0.1.12 on loopback | Previously verified, not currently running: screenshot, input, provider request (28, 29, 32) |
-| SSH | Key-only `agent`, no root login | Enforced by sshd drop-in; root probe previously denied (25, 32); no listener now because there is no VM |
-| Secrets | One SOPS ciphertext, controller-only decryption, one delivered key | Verified; secret scans 0 hits; `secrets/private/` preserved through the teardown (36) |
-| Terraform backend | Local backend for now; remote backend/locking deferred | Local Git-ignored state, currently empty |
-| Zero-touch rebuild | First boot reaches cloud-init/SSH without manual intervention | **Not achieved**: one hard reset required (30–31); 3/3 later cold boots passed (34); the gate applies to the user's upcoming deployment |
+| Deployed resources | Pinned Debian image, API-only seed ISO, one protected VM, declared in `terraform/` | **All three deployed**: VM 100, seed ISO, image; state serial 27; plan exit 0 `No changes`; `protection = true` (38–39, 44) |
+| Guest OS | Debian 13 genericcloud plus Ansible-managed configuration, standard kernel | Running standard kernel `6.12.118+deb13-amd64` only (40–42) |
+| Bootstrap | One NoCloud CIDATA ISO on `ide3`; no `initialization {}`, snippets or provider SSH | Seed consumed on the 2026-12-09 boot: cloud-init `done`, schema valid, `ide3` only (40); first boot needed no reset |
+| Post-boot configuration | Ansible owns packages, files, users and services | Converged `ok=54 changed=33 failed=0` then `ok=46 changed=0 failed=0` (40–41) |
+| Default tools | XFCE on X11, LightDM autologin, OpenCode 2.4.1, T3 0.1.12 on loopback | Running and verified: OpenCode `2.4.1`, T3 `0.1.12`, screenshot, input, provider request (42–43) |
+| SSH | Key-only `agent`, no root login | Enforced by sshd drop-in and asserted by `verify.yml` on the live guest (42) |
+| Secrets | One SOPS ciphertext, controller-only decryption, one delivered key | Verified; secret scans 0 hits (44) |
+| Terraform backend | Local backend for now; remote backend/locking deferred | Local Git-ignored state with the three resources; state backup still required |
+| Zero-touch rebuild | First boot reaches cloud-init/SSH without manual intervention | **Met on 2026-12-09**: no reset, no manual step (40). The earlier 2026-11-26 stall remains unexplained (30–31) |
 | Any other VM | Distribution choice deferred | None |
 
 ## Ownership split
@@ -61,10 +58,11 @@ Python and SSH; neither Ansible nor SOPS is installed on the VM or Proxmox.
 - Seed: `tools/make-cloud-init-seed.py` renders `cloud-init/user-data` with the public key
   from `inventory/agent-dev.pub`, builds an ISO with project-local `pycdlib`, volume ID
   `CIDATA`, and verifies volume ID, Joliet/Rock Ridge names and file contents by
-  reopening it. On the previous guest the uploaded seed was consumed on boot: cloud-init
-  status `done`, schema valid (evidence 22). The built artifact is regenerated with
+  reopening it. The uploaded seed was consumed on the live guest's boot: cloud-init
+  status `done`, schema valid (evidence 22, 40). The built artifact is regenerated with
   `uv run --project ansible --locked --no-sync python tools/make-cloud-init-seed.py`;
-  it is not currently uploaded because the stack is empty.
+  the current seed is the uploaded
+  `local:iso/agent-dev-seed-de86dae0cd4089a3.iso` (evidence 39).
 - Attachment: `proxmox_virtual_environment_file` uploads the ISO over the API; the VM
   attaches it as `ide3`. There is no `initialization {}` block, no Proxmox snippets
   datastore and no provider SSH connection. A pre-existing legacy `ide2` cloud-init drive
@@ -74,8 +72,8 @@ Python and SSH; neither Ansible nor SOPS is installed on the VM or Proxmox.
 - Readiness: provider `wait_for_ip` is disabled (`disabled = true`; CIDRs cannot be set
   with it). `tools/provision-agent-dev.sh` waits for SSH, runs `cloud-init status --wait`
   and `cloud-init schema`, asserts `qemu-guest-agent`, then invokes Ansible. One apply,
-  then readiness — not two provider phases. Used successfully in evidence 22 and,
-  after the reset described below, in evidence 32.
+  then readiness — not two provider phases. Used successfully in evidence 22, 32 and on
+  the live guest in evidence 40.
 - `replace_triggered_by` ties whole-VM replacement to a changed image download, so an
   image swap cannot become a silent in-place disk replacement. The seed is not a
   replacement trigger because Ansible owns post-boot state.
@@ -102,14 +100,14 @@ A guarded from-scratch replacement was executed once:
   exit 0; protection `true` (32).
 - **Later cold boots.** 3/3 passed, SSH ~12.2–12.4 s and cloud-init ~12.7–12.8 s, each
   with a new `boot_id` and zero failed units (34).
-- **Conclusion.** Functional rebuild is demonstrated, but **zero-touch rebuild acceptance
-  remains open** because the first boot required a reset. The user stopped further rebuild
-  testing; the stall is not fixed or excused.
+- **Conclusion.** Functional rebuild is demonstrated. The rebuilt guest's first boot
+  needed a reset, which is why the 2026-11-26 stall stays an unexplained caveat even
+  though the 2026-12-09 first boot was unattended (evidence 40).
 
-## Approved full teardown (evidence 35–36)
+## Approved full teardown and redeploy (evidence 35–36, 38–44)
 
-After that verification the user approved deleting the whole stack, so the intended target
-is currently **not deployed**. This was a deliberate clean slate, not a failure:
+After that verification the user approved deleting the whole stack. This was a deliberate
+clean slate, not a failure:
 
 - **Three guarded applies**, each from a saved and inspected plan, with the same guard
   pattern as a replacement: `8e1745d` unprotect (`0/1/0`), `6baec71` allow destroy
@@ -119,12 +117,15 @@ is currently **not deployed**. This was a deliberate clean slate, not a failure:
 - **Empty state proven**: `state list` returned nothing, `serial=23`, `resources=[]`; a
   read-only API check showed no VM 100, no `iso`/`import` volumes on `local` and no guest
   disks on `local-lvm`. Host storage configuration was unchanged.
-- **Final plan**: exit 2 with exactly `3 to add, 0 to change, 0 to destroy` — the
-  expected first plan for the user's deployment.
+- **Final plan at teardown**: exit 2 with exactly `3 to add, 0 to change, 0 to destroy`.
 - **Final code**: file-identical to `d447e3d`; secret scan 0 matches.
-
-Consequence: acceptance below is split into what the code has already demonstrated and
-what can only be re-earned on the user's fresh deployment.
+- **Redeploy on 2026-12-09** (evidence 38–44): the approved saved plan applied exactly
+  `3 added, 0 changed, 0 destroyed`; the first boot reached SSH and cloud-init unattended;
+  Ansible was `ok=54 changed=33 failed=0` then `ok=46 changed=0 failed=0` with an
+  unchanged boot ID; core verify `ok=19 changed=0`, GUI verify `ok=31 changed=2`; a
+  bounded provider request returned `PROVIDER_OK`; the final plan is exit 0 `No changes`
+  with `protection = true`. The current state is deployed, so acceptance below describes
+  live behaviour as well as recorded history.
 
 ## Controller toolchain
 
@@ -332,38 +333,35 @@ Ansible and unchanged.
 
 ### After an approved apply
 
-These were passed in place (evidence 22–29) and on the rebuilt guest after the reset
-(evidence 32). With the stack now intentionally destroyed (evidence 36), they are
-**historical proof of the code, not current state**; they apply again only once the user
-has deployed from the empty state:
+These were passed in place (evidence 22–29), on the rebuilt guest after the reset
+(evidence 32), and again on the 2026-12-09 guided deployment (evidence 40–44), which is
+the current live state:
 
 - The VM exists with approved resources, deletion protection enabled, and a follow-up
-  plan reports no drift (evidence 24, 30).
+  plan reports no drift (evidence 24, 30, 44).
 - The guest boots Debian 13 on the standard kernel; OpenSSH and `qemu-guest-agent` are
-  active; Proxmox reports the expected address.
+  active; Proxmox reports the expected address (evidence 40, 42).
 - `agent` has sudo, working DNS and outbound HTTPS.
-- Ansible converges, and a second run reports `changed=0`.
+- Ansible converges, and a second run reports `changed=0` (evidence 41).
 - No plaintext secret exists in Terraform state, cloud-init, logs, or anywhere in the
-  guest except the one 0600 credential file; secret scans find 0 hits.
+  guest except the one 0600 credential file; secret scans find 0 hits (evidence 44).
 
 ### Zero-touch rebuild gate
 
 A first boot is only accepted when it reaches cloud-init `done`, SSH and the guest agent
-**without manual intervention**. This gate is **open**: the executed first boot required
-one hard reset (evidence 30–31). Three later cold boots passed (34), but they do not prove
-a fresh first boot. The upcoming user deployment from the empty state is the next honest
-test of this gate; if SSH times out, the operator must stop and diagnose rather than
-re-applying or destroying.
+**without manual intervention**. The gate is **met** on the 2026-12-09 guided deployment:
+the first boot came up unattended, with no reset (evidence 40). The 2026-11-26 failure
+remains unexplained (evidence 30–31), so if SSH times out on a future boot the operator
+must stop and diagnose rather than re-applying or destroying.
 
 ### Runtime acceptance
 
 Every check in the README verification section must pass on a real guest: cloud-init
 status/schema, guest agent, Ansible idempotency, XFCE session, observed input and non-blank
 screenshot, T3 loopback/policy, an OpenCode provider-authenticated minimal request, zero
-failed services, and then the same checks after a rebuild. The runtime checks passed on the
-previously rebuilt guest after the reset (32), including GUI and provider; they cannot be
-satisfied now because no guest exists. The remaining gates are the user's fresh deployment
-and the zero-touch first boot above. Static checks alone are never sufficient.
+failed services, and then the same checks after a rebuild. They passed on the current
+guest on 2026-12-09 (evidence 40–43): core `ok=19 changed=0`, GUI `ok=31 changed=2` with
+`42-xfce-guided.png`, and exact `PROVIDER_OK`. Static checks alone are never sufficient.
 
 ## Operational boundary
 
@@ -371,7 +369,9 @@ The agent may inspect and plan autonomously. Initial applies, replacement, destr
 host power/networking, authentication/permissions, deletion protection and state
 migration require user review. A plan is not an apply. One non-destructive in-place apply
 occurred under approval (evidence 22), one reviewed three-apply replacement with the guards
-restored occurred later (evidence 30), and one user-approved three-apply full teardown with
-the guards restored in code occurred last (evidence 36). No current resource exists, and no
-further replacement or destruction is authorized by this document. Deployment of the empty
-state is the user's operation, following `README.md` section 4.
+restored occurred later (evidence 30), one user-approved three-apply full teardown with the
+guards restored in code occurred next (evidence 36), and one user-approved guided
+create/apply/verify run redeployed the stack on 2026-12-09 (evidence 38–44). The three
+resources exist now and are protected; no further replacement or destruction is authorized
+by this document. `README.md` section 4 is the empty-state procedure, not a step to repeat
+against the deployed state.

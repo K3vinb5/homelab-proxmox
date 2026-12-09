@@ -5,17 +5,24 @@ Proxmox VE. Terraform creates the Proxmox resources, a NoCloud cloud-init ISO do
 the one-time bootstrap, and Ansible owns everything inside the guest afterwards.
 The guest runs XFCE on X11, OpenCode `2.4.1` and T3 `0.1.12`.
 
-**Current truth.** The implementation was functionally verified on a real guest
-(evidence 22–34): graphical session with synthesized input and a real screenshot, T3
-on loopback only, a successful provider request and idempotent Ansible. It was then
-**intentionally torn down at the user's request** (evidence 35–36): VM 100 and its
-disk, the NoCloud seed ISO and the cached Debian image were destroyed, Terraform state
-holds zero resources, and the guards were restored in code without a final apply. No
-`agent-dev` VM exists right now. The next step is **your own deployment from scratch**
-using section 4 — the code is proven, the infrastructure is deliberately empty. One
-caveat remains open: a clean unattended first boot is not proven (one earlier fresh
-boot needed a hard reset); see
-[section 9](#9-troubleshooting-and-the-fresh-boot-caveat).
+**Current truth.** `agent-dev` is deployed and verified as of 2026-12-09
+(evidence 38–44). A user-approved guided first run created the three Terraform
+resources (evidence 38–39) and `tools/provision-agent-dev.sh --replace-host-key` then
+reached SSH, cloud-init `done`, a valid schema and an active `qemu-guest-agent` with no
+reset and no manual intervention (evidence 40). The first Ansible run was
+`ok=54 changed=33 failed=0` with one package-triggered kernel reboot; the second was
+`ok=46 changed=0 failed=0` with an unchanged boot ID (evidence 41). Core verification
+was `ok=19 changed=0 failed=0`, GUI verification `ok=31 changed=2 failed=0` with a real
+1280x800 screenshot showing typed `GUI_INPUT_OK` and a closed proof window (evidence
+42), and a bounded provider request returned exactly `PROVIDER_OK` (evidence 43). The
+final plan is `No changes` (exit 0) and VM protection is `true` (evidence 44).
+
+A normal `tools/terraform plan` on this deployed state must now report no changes. The
+create plan saved during the guided run is historical: never reapply it. Section 4 stays
+the rebuild procedure for an empty state, not a step to repeat now. The earlier
+first-boot anomaly remains a historical caveat about fresh boots; it did **not**
+reproduce on 2026-12-09 (see
+[section 9](#9-troubleshooting-and-the-fresh-boot-caveat)).
 
 The binding intent is in [`SPEC.md`](SPEC.md), observed evidence and gaps are in
 [`STATUS.md`](STATUS.md), and design rationale is in
@@ -92,8 +99,10 @@ You also need:
 - **The private inputs** below, restored from your offline backup.
 
 Terraform state lives at `terraform/terraform.tfstate` (mode `0600`, Git-ignored). It
-is **local only and not remotely backed up**; do not run concurrent applies. The
-current state is empty (`resources = []`, serial 23) after the approved teardown. On a
+is **local only and not remotely backed up**; do not run concurrent applies. It
+currently holds the three live resources (serial 27) created by the 2026-12-09 guided
+deployment. Because that state exists only here, it remains a **backup requirement**: a
+lost state file means the protected VM and its volumes must be reconciled by hand. On a
 fresh clone, initialise once with `tools/terraform init -input=false -lockfile=readonly`
 before the first plan; note that `tools/terraform` passes `-chdir=terraform`, so paths
 inside plans are relative to `terraform/` (the repo-root plan is
@@ -140,8 +149,13 @@ documentation.
 
 ## 4. First run: deploy `agent-dev` from scratch
 
-This is the primary path. Proxmox currently has no `agent-dev` VM, disk, seed ISO or
-cached image, so a full run creates exactly three resources:
+This is the procedure that produced the current live guest from an empty state on
+2026-12-09 (evidence 38–41), and it is correct **only** for an empty state. Proxmox
+already holds VM 100 with its disk, the seed ISO and the cached image, so a plan against
+the live state must report `No changes` (evidence 44). Do not reapply the saved create
+plan from that run to the deployed state.
+
+From an empty state, a full run creates exactly three resources:
 
 - `proxmox_download_file.debian_13_genericcloud` — the pinned Debian 13 image;
 - `proxmox_virtual_environment_file.agent_dev_seed` — the NoCloud `CIDATA` ISO;
@@ -156,7 +170,7 @@ Commands, from the repository root, after the section 2 one-time setup and resto
 uv run --project ansible --locked --no-sync python tools/make-cloud-init-seed.py
 sha256sum -c build/agent-dev-seed.iso.sha256
 
-# 2. Save a plan for review. Expected on the current empty state: exactly
+# 2. Save a plan for review. On an empty state the expectation is exactly
 #    "3 to add, 0 to change, 0 to destroy".
 tools/terraform plan -input=false -out=../build/agent-dev.tfplan
 
@@ -181,22 +195,25 @@ runs with `-chdir=terraform`; they refer to `build/agent-dev.tfplan` at the repo
 root, the same file `tools/deploy-agent-dev.sh` uses. Treat the three creates and zero
 destroys as the review gate.
 
-Expected results:
+Expected results, as observed on the 2026-12-09 guided run and as required on any later
+empty-state rerun:
 
 - `tools/terraform plan -input=false -out=../build/agent-dev.tfplan` exits `2`
-  (changes pending) and reports exactly `3 to add, 0 to change, 0 to destroy`.
+  (changes pending) and reports exactly `3 to add, 0 to change, 0 to destroy`
+  (evidence 38).
 - `tools/terraform show` lists only those three resources, each `will be created`,
   with no `destroy` and no replacement. Stop and ask if anything else appears.
 - `tools/terraform apply -input=false ../build/agent-dev.tfplan` applies the saved
-  plan (`3 added, 0 changed, 0 destroyed`) without re-planning.
+  plan (`3 added, 0 changed, 0 destroyed`) without re-planning (evidence 39).
 - `tools/provision-agent-dev.sh --replace-host-key` removes the stale `known_hosts`
   entry, waits for `agent@192.168.1.211` (up to 900 s), reports cloud-init `done`, a
   valid schema and `qemu-guest-agent: active`, then runs Ansible. The flag is
-  appropriate **only** because the previous VM was destroyed and this one mints a new
-  host key; do not use it routinely.
-- `tools/ansible.sh` is the day-2 entrypoint. The second run on a converged VM should
-  finish with `changed=0` and `failed=0` (the first run installs the standard kernel
-  and may reboot once, which is expected).
+  appropriate **only** because a new VM mints a new host key; do not use it routinely.
+  On 2026-12-09 this succeeded with no reset (evidence 40).
+- `tools/ansible.sh` is the day-2 entrypoint. The first run on a fresh guest installs
+  the standard kernel and reboots once; the second run must finish with `changed=0` and
+  `failed=0`. Observed: `ok=54 changed=33 failed=0`, then `ok=46 changed=0 failed=0`
+  with an unchanged boot ID (evidence 41).
 
 ### The one-time first-boot anomaly
 
@@ -209,12 +226,17 @@ Instead:
    the readiness output as evidence.
 3. Ask for diagnosis before any power action.
 
-During the one executed from-scratch replacement, the first boot froze in early
+On the 2026-12-09 guided deployment this stall did **not** occur: the first boot reached
+SSH and cloud-init `done` with no reset (evidence 40). The paragraphs below describe the
+earlier anomaly and stay historical; a clean unattended first boot is no longer an
+unproven behaviour, but the failure is still unexplained and can recur.
+
+During the earlier from-scratch replacement, the first boot froze in early
 userspace: the kernel answered ICMP, but cloud-init never finished and SSH/guest
 agent never started. One hard Proxmox reset brought it up, and three later cold boots
-passed normally (~12–13 s to SSH and cloud-init). A clean unattended first boot is
-therefore still an open caveat, not a solved property — details and evidence are in
-section 9.
+passed normally (~12–13 s to SSH and cloud-init). Every boot since then, including the
+2026-12-09 guided first boot, has come up unattended, so this is a historical failure
+that never got a root cause — details and evidence are in section 9.
 
 ### Convenience wrapper (optional)
 
@@ -227,11 +249,13 @@ environment, regenerates and verifies the seed ISO, saves a plan, and then:
 - **changes with `--apply`** → applies only that saved plan, then runs readiness and
   Ansible. `--apply` requires an interactive TTY.
 
-On today's empty state the plan is three creates with no deletes or replacements, so
+On an empty state the plan is three creates with no deletes or replacements, so
 `tools/deploy-agent-dev.sh --apply --replace-host-key` is the one-shot equivalent of
-steps 1–6. It is a convenience over the reviewed plan path, not a replacement for
-reviewing it. The wrapper refuses any plan containing a delete or replacement, never
-passes `-replace`, and never disables Proxmox protection or `prevent_destroy`.
+steps 1–6. On the deployed state it sees `no changes`, skips the apply, and goes
+straight to readiness and Ansible. It is a convenience over the reviewed plan path, not a
+replacement for reviewing it. The wrapper refuses any plan containing a delete or
+replacement, never passes `-replace`, and never disables Proxmox protection or
+`prevent_destroy`.
 
 ## 5. Verification
 
@@ -245,22 +269,22 @@ ANSIBLE_PLAYBOOK=ansible/playbooks/verify.yml tools/ansible.sh
 ANSIBLE_PLAYBOOK=ansible/playbooks/verify-gui.yml tools/ansible.sh
 ```
 
-Expected recaps:
+Expected recaps (both observed on 2026-12-09, evidence 42):
 
 - `verify.yml`: `ok=19 changed=0 failed=0` on a freshly converged guest. It asserts
   the standard kernel only, SSH key-only with no root login, active
   LightDM/T3/guest agent, T3 listening only on `127.0.0.1:3773`, and the managed file
   modes.
-- `verify-gui.yml`: typically `failed=0` with a few changes, because it does real
-  work: it opens a terminal titled `HOMELAB_GUI_PROOF`, types a harmless
+- `verify-gui.yml`: `ok=31 changed=2 failed=0` because it does real work: it opens a
+  terminal titled `HOMELAB_GUI_PROOF`, types a harmless
   `printf 'GUI_INPUT_OK'` with `xdotool`, captures the screen with `maim`, fetches
   the PNG, then types `exit` and asserts the window disappeared. A passing run
   proves observed input and a real desktop, not merely running services.
 
 The screenshot is fetched to
-`/tmp/opencode/homelab-proxmox-evidence/29-xfce-unlocked.png` (mode `0600`). Re-running
-overwrites that path; the historical rebuilt-guest acceptance copy is
-`32-xfce-rebuilt.png`.
+`/tmp/opencode/homelab-proxmox-evidence/42-xfce-guided.png` (mode `0600`, 1280x800) when
+that path is passed as `gui_evidence_screenshot`; without the variable the playbook uses
+its default path. Re-running overwrites the target path.
 
 ### Bounded provider check
 
@@ -315,8 +339,8 @@ unavailable.
 
 **Do not run this as part of the first deployment.** It destroys the VM and its disk.
 Only do it with a deployed, converged guest when you deliberately want to rehearse a
-replacement. Nothing needs rebuilding today: there is no VM at all, and section 4 is
-the correct path.
+replacement. One `agent-dev` guest is deployed and converged today, so this drill is
+possible but never necessary for routine work; section 6 is the normal path.
 
 The three guard commits from the earlier replacement on `ansible-agent-dev` are the
 reference pattern:
@@ -355,21 +379,23 @@ expected summary.
    exit `0`; read back `protection = true`; and
    `tools/terraform plan -destroy -input=false` must be **rejected** by
    `prevent_destroy`.
-6. **Readiness.** Run `tools/provision-agent-dev.sh --replace-host-key`. Expect the
-   first-boot caveat below; one hard reset may be needed before SSH/cloud-init
-   appear. Then run `tools/ansible.sh` a second time and require `changed=0`.
+6. **Readiness.** Run `tools/provision-agent-dev.sh --replace-host-key`. The 2026-12-09
+   first boot reached SSH and cloud-init without a reset (evidence 40), but the earlier
+   stall below is still unexplained: if SSH times out, stop and diagnose instead of
+   re-applying. Then run `tools/ansible.sh` a second time and require `changed=0`.
 
 Full rationale and the exact observed results are in `SPEC.md` and `STATUS.md`.
 
 ## 9. Troubleshooting and the fresh-boot caveat
 
-- **Fresh first boot can stall.** During the one executed replacement, the first
-  boot froze in early userspace: the kernel answered ICMP and the network was up,
+- **Fresh first boot can stall.** During the one executed replacement on 2026-11-26, the
+  first boot froze in early userspace: the kernel answered ICMP and the network was up,
   but cloud-init never finished and SSH/guest agent never started. One hard Proxmox
   reset (`POST /nodes/pve/qemu/100/status/reset`) brought it up. This is an
-  intermittent first-boot failure, **not fixed**. On your first deployment: if SSH
-  times out, stop, inspect the console and evidence, and ask for diagnosis rather
-  than re-applying.
+  intermittent first-boot failure, **never root-caused**. It did not recur on the
+  2026-12-09 guided first boot (evidence 40), which reached SSH and cloud-init `done`
+  unattended. If SSH times out on a boot, stop, inspect the console and evidence, and
+  ask for diagnosis rather than re-applying.
 - **The VGA console can look frozen.** Early getty/status output was partly routed
   to a non-existent `ttyS0`, so AppArmor and boot lines are partly hidden. In the
   failing boot the stall was real, not only a display artifact.
@@ -378,15 +404,15 @@ Full rationale and the exact observed results are in `SPEC.md` and `STATUS.md`.
   `aio`/`iothread` change is justified by the evidence.
 - **Three later cold boots passed.** SSH ready in ~12.2–12.4 s and cloud-init done
   in ~12.7–12.8 s, each with a new boot ID and zero failed units. Further rebuild
-  testing was stopped deliberately; the zero-touch rebuild acceptance gate stays
-  open.
+  testing was stopped deliberately at that time.
 - **Evidence** for this caveat is `30`–`34` in
   `/tmp/opencode/homelab-proxmox-evidence/` (`30-from-scratch-rebuild.log`,
   `31-transient-boot-debug.log`, `32-fresh-acceptance.log`,
-  `33-proxmox-stall-logs.log`, `34-cold-boots.log`). The teardown is `35`–`36`.
-- **No VM right now.** A `terraform state list` returns nothing and Proxmox has no
-  VM 100, ISO or import volume. That is intentional, not a failure; section 4
-  recreates all of it.
+  `33-proxmox-stall-logs.log`, `34-cold-boots.log`). The teardown is `35`–`36`; the
+  2026-12-09 guided deployment that booted cleanly is `38`–`44`.
+- **VM 100 is deployed right now.** `tools/terraform state list` shows exactly three
+  resources and a plan reports no changes (evidence 44); `protection = true`. Section 4
+  is the empty-state procedure, not a step to repeat on this state.
 - **No screen locker.** Light-locker is disabled on purpose for this unattended
   sandbox; no 10-minute idle soak was run. Behavior is proven by configuration and a
   fresh session, not a long idle test.
@@ -405,6 +431,7 @@ Full rationale and the exact observed results are in `SPEC.md` and `STATUS.md`.
 - [`docs/agent-dev-design.md`](docs/agent-dev-design.md) — why this Debian + Ansible
   design was chosen and which alternatives were rejected.
 
-Open gaps in one line: zero-touch first boot, T3 desktop pairing, a real idle soak,
-the legacy cloud-init `ide2` ignore (inert on a fresh VM with `ide3` only), remote
-Terraform state/locking, and deferred hardening.
+Open gaps in one line: T3 desktop pairing, a real idle soak, the unexplained
+historical first-boot stall, the legacy cloud-init `ide2` ignore (inert on a fresh VM
+with `ide3` only), remote Terraform state/locking and local-state backup, and deferred
+hardening.
