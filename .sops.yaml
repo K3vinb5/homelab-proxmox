@@ -1,0 +1,14 @@
+# SOPS configuration: recipients are public keys only. The single age identity is private
+# and stays outside Git at secrets/private/age-key.txt (Git-ignored).
+#
+# One shared identity decrypts everything: operator shells and the agent-dev guest. The
+# accepted tradeoff is that whoever holds that key and the ciphertext can decrypt every
+# secret in secrets/secrets.json.
+keys:
+  - &shared age1t3acys58zg9xc7qmdwdf2fg35fyhdkssjaxufahauqyvcu809s9s5wzuy8
+
+creation_rules:
+  # The only committed encrypted secret source: flat JSON consumed by `sops exec-env`
+  # (Terraform provider environment) and by sops-nix on agent-dev.
+  - path_regex: ^secrets/secrets\.json$
+    age: *shared

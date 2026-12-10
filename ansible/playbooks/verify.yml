@@ -1,0 +1,224 @@
+---
+# Read-only runtime verification for agent-dev. Never changes the guest; every
+# command/shell task is marked changed_when: false. Run explicitly with:
+#   ANSIBLE_PLAYBOOK=ansible/playbooks/verify.yml tools/ansible.sh
+- name: Verify agent-dev runtime state
+  hosts: agent-dev
+  become: true
+  gather_facts: true
+
+  vars:
+    t3_port: 3773
+    expected_key_path: /home/agent/.config/opencode/neuralwatt.key
+    expected_config_path: /etc/opencode/opencode.json
+    expected_policy_path: /etc/t3code/policy.json
+    expected_t3_home: /home/agent/.t3
+    expected_relay_version: "2026.10.4"
+    expected_relay_path: >-
+      /home/agent/.t3/tools/cloudflared/2026.10.4/linux-x64/cloudflared
+
+  tasks:
+    - name: Read the installed OpenCode version
+      ansible.builtin.command: opencode --version
+      register: opencode_version
+      changed_when: false
+
+    - name: Read the installed T3 version
+      ansible.builtin.command: t3 --version
+      register: t3_version
+      changed_when: false
+
+    - name: Report versions
+      ansible.builtin.debug:
+        msg:
+          opencode: "{{ opencode_version.stdout }}"
+          t3: "{{ t3_version.stdout }}"
+
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Require the expected services to be running
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['lightdm.service'].state == 'running'
+          - ansible_facts.services['qemu-guest-agent.service'].state == 'running'
+          - ansible_facts.services['t3code.service'].state == 'running'
+        fail_msg: One of lightdm, qemu-guest-agent or t3code is not running
+
+    - name: Check the default target is graphical
+      ansible.builtin.command: systemctl get-default
+      register: default_target
+      changed_when: false
+      failed_when: default_target.stdout != "graphical.target"
+
+    - name: Show the t3code loopback listener
+      ansible.builtin.command: "ss -ltnp sport = :{{ t3_port }}"
+      register: t3_listener
+      changed_when: false
+
+    - name: Require the t3code listener to be loopback-only
+      ansible.builtin.assert:
+        that:
+          - "('127.0.0.1:' ~ t3_port) in t3_listener.stdout"
+          - "('0.0.0.0:' ~ t3_port) not in t3_listener.stdout"
+          - "('[::]:' ~ t3_port) not in t3_listener.stdout"
+        fail_msg: "t3code is not listening exclusively on 127.0.0.1:{{ t3_port }}"
+
+    - name: Read interface addresses
+      ansible.builtin.command: ip -brief address show
+      register: ip_addresses
+      changed_when: false
+
+    - name: Read the default route
+      ansible.builtin.command: ip route show default
+      register: default_route
+      changed_when: false
+
+    - name: Require the pinned network configuration
+      ansible.builtin.assert:
+        that:
+          - "'192.168.1.211/24' in ip_addresses.stdout"
+          - "'via 192.168.1.1' in default_route.stdout"
+
+    - name: Read the SSH daemon effective configuration
+      ansible.builtin.command: sshd -T
+      register: sshd_config
+      changed_when: false
+
+    - name: Require key-only SSH
+      ansible.builtin.assert:
+        that:
+          - "'passwordauthentication no' in sshd_config.stdout"
+          - "'kbdinteractiveauthentication no' in sshd_config.stdout"
+          - "'permitrootlogin no' in sshd_config.stdout"
+
+    - name: Stat managed files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ expected_config_path }}"
+        - "{{ expected_policy_path }}"
+        - "{{ expected_key_path }}"
+        - /etc/lightdm/lightdm.conf.d/50-agent.conf
+      register: managed_files
+
+    - name: Require config and secret file modes
+      ansible.builtin.assert:
+        that:
+          - managed_files.results[0].stat.mode == "0644"
+          - managed_files.results[1].stat.mode == "0644"
+          - managed_files.results[2].stat.mode == "0600"
+          - managed_files.results[2].stat.pw_name == "agent"
+          - managed_files.results[2].stat.gr_name == "agent"
+          - managed_files.results[2].stat.size > 0
+
+    - name: Require the guard-keyed credential indirection in OpenCode config
+      ansible.builtin.command: >-
+        grep -F '{file:/home/agent/.config/opencode/neuralwatt.key}'
+        {{ expected_config_path }}
+      changed_when: false
+
+    - name: Require the T3 policy values
+      ansible.builtin.command: >-
+        grep -F '{{ item }}' {{ expected_policy_path }}
+      loop:
+        - '"binaryPath": "/usr/local/bin/opencode"'
+        - '"model": "neuralwatt/mimo-v2.6-pro"'
+        - '"mode": "off"'
+        - '"OPENCODE_CONFIG"'
+        - '"remote"'
+        - '"connect": true'
+      changed_when: false
+
+    - name: Read the T3 remote-access status as the agent user
+      ansible.builtin.command: t3 status --json
+      become: true
+      become_user: agent
+      environment:
+        HOME: /home/agent
+        T3CODE_HOME: "{{ expected_t3_home }}"
+      register: t3_status
+      changed_when: false
+
+    - name: Parse the T3 remote-access status
+      ansible.builtin.set_fact:
+        t3_status_json: "{{ t3_status.stdout | from_json }}"
+
+    - name: Require no T3 background service and LAN access disabled
+      ansible.builtin.assert:
+        that:
+          - not t3_status_json.service.installed
+          - not t3_status_json.lan.enabled
+        fail_msg: >-
+          Expected service.installed=false and lan.enabled=false; t3 status
+          reported service.installed={{ t3_status_json.service.installed }},
+          lan.enabled={{ t3_status_json.lan.enabled }}.
+
+    - name: Read the managed T3 relay client version
+      ansible.builtin.command:
+        argv:
+          - "{{ expected_relay_path }}"
+          - version
+      become: true
+      become_user: agent
+      environment:
+        HOME: /home/agent
+      register: t3_relay_version
+      changed_when: false
+
+    - name: Require the pinned managed relay version
+      ansible.builtin.assert:
+        that:
+          - >-
+            ("cloudflared version " ~ expected_relay_version)
+            in t3_relay_version.stdout
+        fail_msg: >-
+          {{ expected_relay_path }} did not report version
+          {{ expected_relay_version }}: {{ t3_relay_version.stdout }}
+          {{ t3_relay_version.stderr }}
+        quiet: true
+
+    - name: Read the T3 connect status as the agent user
+      ansible.builtin.command:
+        argv:
+          - t3
+          - connect
+          - status
+          - --json
+          - --base-dir
+          - "{{ expected_t3_home }}"
+      become: true
+      become_user: agent
+      environment:
+        HOME: /home/agent
+        T3CODE_HOME: "{{ expected_t3_home }}"
+      register: t3_connect_status
+      changed_when: false
+
+    - name: Parse the T3 connect status
+      ansible.builtin.set_fact:
+        t3_connect_json: "{{ t3_connect_status.stdout | from_json }}"
+
+    # The relay fields are asserted only; cloudUserId, tokens and the
+    # environment are never printed. connect.enabled stays unasserted so this
+    # playbook passes before the account link.
+    - name: Require an available managed T3 relay client
+      ansible.builtin.assert:
+        that:
+          - t3_connect_json.relayClient.status == 'available'
+          - t3_connect_json.relayClient.source == 'managed'
+          - t3_connect_json.relayClient.version == expected_relay_version
+          - t3_connect_json.relayClient.executablePath == expected_relay_path
+        fail_msg: >-
+          relayClient reported status={{ t3_connect_json.relayClient.status
+          | default('absent') }}, source={{ t3_connect_json.relayClient.source
+          | default('absent') }}, version={{ t3_connect_json.relayClient.version
+          | default('absent') }}, executablePath={{
+          t3_connect_json.relayClient.executablePath | default('absent') }}.
+        quiet: true
+
+    - name: Summarise observed state
+      ansible.builtin.debug:
+        msg:
+          t3_listener: "{{ t3_listener.stdout_lines }}"
+          addresses: "{{ ip_addresses.stdout_lines }}"

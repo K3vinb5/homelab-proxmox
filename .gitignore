@@ -2,7 +2,7 @@
 .terraform/
 .terraform.tfstate.lock.info
 
-# State and its backups contain the full VM/cloud-init model. Never commit.
+# State and its backups contain the full VM model. Never commit.
 *.tfstate
 *.tfstate.*
 *.tfstate.backup
@@ -23,9 +23,39 @@ override.tf
 override.tf.json
 *_override.tf
 *_override.tf.json
-secrets/
+
+# Broad env-file ignore. Plaintext env files never enter Git; the committed SOPS
+# ciphertext is JSON (secrets/secrets.json) and is not matched by this rule.
 *.env
 !*.env.example
+
+# Build outputs: cloud-init seed ISO, checksums, and the Nix-era GC roots
+build/
+result
+result-*
+
+# Controller tool tree: the standard uv project environment (the legacy repo-local
+# controller directory was retired and must not be recreated)
+ansible/.venv/
+
+# Ansible and Python working state
+*.retry
+.ansible/
+__pycache__/
+*.pyc
+
+# Local private inputs stay inside the repo for backup, but never enter Git.
+secrets/private/
+
+# Plaintext copies, decrypted files and private keys never enter Git
+*.pem
+# SOPS age identities: the default ~/.config/sops/age/keys.txt name must never be staged
+keys.txt
+key.txt
+*.agekey
+*.dec.*
+*.decrypted
+*.plaintext
 
 # Crash logs
 crash.log

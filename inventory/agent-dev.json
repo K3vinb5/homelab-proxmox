@@ -1,0 +1,20 @@
+{
+  "all": {
+    "hosts": {
+      "agent-dev": {
+        "ansible_host": "192.168.1.211",
+        "ansible_user": "agent",
+        "ansible_ssh_private_key_file": "secrets/private/agent-dev_ed25519",
+        "vm_id": 100,
+        "name": "agent-dev",
+        "mac_address": "02:ad:de:00:00:64",
+        "ipv4_cidr": "192.168.1.211/24",
+        "gateway": "192.168.1.1",
+        "dns_servers": [
+          "1.1.1.1"
+        ],
+        "lan_cidr": "192.168.1.0/24"
+      }
+    }
+  }
+}

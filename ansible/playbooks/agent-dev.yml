@@ -1,0 +1,516 @@
+---
+# Converge the agent-dev Debian 13 guest: pinned Debian archive, XFCE + LightDM
+# autologin desktop, OpenCode/T3 pinned binaries, and the single runtime credential
+# delivered from SOPS. Terraform creates the VM and attaches the NoCloud seed first;
+# this playbook never provisions infrastructure.
+- name: Configure agent-dev
+  hosts: agent-dev
+  become: true
+  gather_facts: true
+  vars_files:
+    - ../vars/main.yml
+
+  tasks:
+    - name: Require Debian 13 (trixie)
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == "Debian"
+          - ansible_distribution_major_version == "13"
+        fail_msg: >-
+          agent-dev must be Debian 13 (trixie), got
+          {{ ansible_distribution }} {{ ansible_distribution_version }}.
+        quiet: true
+
+    - name: Remove the default non-deb822 sources list
+      ansible.builtin.file:
+        path: /etc/apt/sources.list
+        state: absent
+
+    - name: Disable backports source files if present
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/apt/sources.list.d/backports.sources
+        - /etc/apt/sources.list.d/trixie-backports.sources
+
+    - name: Install the pinned snapshot deb822 sources
+      ansible.builtin.template:
+        src: ../templates/debian.sources.j2
+        dest: /etc/apt/sources.list.d/debian.sources
+        owner: root
+        group: root
+        mode: "0644"
+      register: debian_sources
+
+    - name: Install the apt policy required by snapshot.debian.org
+      ansible.builtin.copy:
+        src: ../files/apt-snapshot.conf
+        dest: /etc/apt/apt.conf.d/99snapshot
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Refresh the pinned package index
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 0
+      when: debian_sources is changed
+
+    - name: Install desktop, tooling and guest-agent packages
+      ansible.builtin.apt:
+        name: "{{ agent_dev_packages }}"
+        state: present
+      register: package_install
+      until: package_install is succeeded
+      retries: 3
+      delay: 10
+
+    # The Debian cloud kernel (linux-image-cloud-amd64) ships no DRM/KMS driver for the
+    # QEMU stdvga device (bochs.ko is absent), so logind reports seat0 CanGraphical=no
+    # and LightDM never starts X. The standard kernel provides that driver, so this guest
+    # runs exactly one kernel: the standard image replaces the cloud image instead of
+    # sitting beside it. No GRUB_DEFAULT/GRUB_TOP_LEVEL pinning is needed or wanted; with
+    # only the standard image left, GRUB's own kernel hooks keep it as the default entry.
+    - name: Install the standard Debian kernel with QEMU stdvga KMS support
+      ansible.builtin.apt:
+        name: linux-image-amd64
+        state: present
+      register: standard_kernel
+      until: standard_kernel is succeeded
+      retries: 3
+      delay: 10
+
+    # Removal is irreversible for this boot, so prove the replacement kernel can actually
+    # run this VM first: bochs for the stdvga display, virtio for disk and network, and an
+    # initramfs that carries the root-disk driver. Missing pieces abort before any removal.
+    - name: Preflight the installed standard kernel for the VM display and virtio drivers
+      ansible.builtin.shell: |
+        set -eu
+        kver=$(ls -1 /lib/modules | grep -v cloud | grep -E -- '-amd64$' | head -n1)
+        test -n "$kver"
+        printf 'kernel=%s\n' "$kver"
+        for mod in gpu/drm/tiny/bochs block/virtio_blk scsi/virtio_scsi net/virtio_net; do
+          if ls "/lib/modules/${kver}/kernel/drivers/${mod}.ko"* >/dev/null 2>&1; then
+            printf '%s=module\n' "$mod"
+          else
+            printf '%s=MISSING\n' "$mod"
+          fi
+        done
+        grep -q '^CONFIG_VIRTIO_PCI=y' "/boot/config-${kver}" \
+          && printf 'virtio_pci=builtin\n' || printf 'virtio_pci=MISSING\n'
+        test -s "/boot/initrd.img-${kver}" \
+          && printf 'initramfs=present\n' || printf 'initramfs=MISSING\n'
+        for image in virtio_scsi bochs; do
+          lsinitramfs "/boot/initrd.img-${kver}" | grep -q "${image}\.ko" \
+            && printf 'initramfs_%s=present\n' "$image" \
+            || printf 'initramfs_%s=MISSING\n' "$image"
+        done
+      register: kernel_preflight
+      changed_when: false
+
+    - name: Require a boot-capable standard kernel before removing the cloud kernel
+      ansible.builtin.assert:
+        that:
+          - "'MISSING' not in kernel_preflight.stdout"
+          - "'cloud' not in (kernel_preflight.stdout_lines | select('match', '^kernel=') | first)"
+        fail_msg: >-
+          Standard kernel preflight failed, cloud kernel NOT removed and no reboot
+          attempted: {{ kernel_preflight.stdout_lines }}
+        quiet: true
+
+    - name: Discover installed cloud kernel image packages
+      ansible.builtin.shell: |
+        set -eu
+        dpkg-query -W -f='${binary:Package} ${db:Status-Abbrev}\n' \
+          'linux-image-*cloud-amd64' 2>/dev/null | awk '$2 ~ /^i/ {print $1}'
+      register: cloud_kernel_packages
+      changed_when: false
+
+    - name: Remove only the discovered cloud kernel metapackage and image packages
+      ansible.builtin.apt:
+        name: "{{ cloud_kernel_packages.stdout_lines }}"
+        state: absent
+      register: cloud_kernel_removal
+      when: cloud_kernel_packages.stdout_lines | length > 0
+
+    - name: Reboot once when the standard kernel install or the cloud kernel removal changed
+      # Only a real package change reboots: repeated converges must not restart the guest.
+      ansible.builtin.reboot:
+        msg: Rebooting to activate the single standard kernel
+        reboot_timeout: 600
+        connect_timeout: 30
+        post_reboot_delay: 20
+        test_command: /bin/sh -c 'systemctl is-active --quiet multi-user.target'
+      when: standard_kernel is changed or (cloud_kernel_removal.changed | default(false))
+
+    - name: Ensure the LightDM drop-in directory exists
+      ansible.builtin.file:
+        path: /etc/lightdm/lightdm.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Configure LightDM autologin for agent
+      ansible.builtin.copy:
+        src: ../files/50-agent.conf
+        dest: /etc/lightdm/lightdm.conf.d/50-agent.conf
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Select graphical.target through the standard default.target symlink
+      ansible.builtin.file:
+        src: /lib/systemd/system/graphical.target
+        dest: /etc/systemd/system/default.target
+        state: link
+        force: true
+
+    - name: Enable and start LightDM
+      ansible.builtin.systemd:
+        name: lightdm
+        enabled: true
+        state: started
+
+    # This guest is an unattended graphical sandbox, so an idle screen lock is a defect: it
+    # hides the desktop from synthesized input and previously forced verify-gui to restart
+    # LightDM. The stock /etc/xdg/autostart/light-locker.desktop starts the locker; a per-user
+    # entry of the same name with Hidden=true masks exactly that one entry through the standard
+    # XDG autostart precedence rule. No package removal, xfconf key or custom session is added.
+    - name: Ensure the agent XDG config directory exists
+      ansible.builtin.file:
+        path: /home/agent/.config
+        state: directory
+        owner: agent
+        group: agent
+        mode: "0700"
+
+    - name: Ensure the agent XDG autostart directory exists
+      ansible.builtin.file:
+        path: /home/agent/.config/autostart
+        state: directory
+        owner: agent
+        group: agent
+        mode: "0755"
+
+    - name: Mask the light-locker XDG autostart entry for agent
+      ansible.builtin.copy:
+        src: ../files/light-locker.desktop
+        dest: /home/agent/.config/autostart/light-locker.desktop
+        owner: agent
+        group: agent
+        mode: "0644"
+      register: light_locker_autostart
+      notify: Restart LightDM for an unlocked session
+
+    - name: Terminate any running light-locker process by exact executable name
+      # Idempotent: with the mask applied and a restarted session there is nothing to kill, so
+      # killed=0 and the task reports no change. Matching is on the exact process name and the
+      # agent uid, never a pkill -f command-line pattern, so no other process (including this
+      # playbook's own shell) can be hit.
+      ansible.builtin.shell: |
+        set -eu
+        killed=0
+        for pid in $(pgrep -u agent -x light-locker || true); do
+          if [ "$(cat "/proc/${pid}/comm" 2>/dev/null)" = "light-locker" ]; then
+            kill "$pid" 2>/dev/null && killed=$((killed + 1)) || true
+          fi
+        done
+        printf 'killed=%s\n' "$killed"
+      register: light_locker_kill
+      changed_when: light_locker_kill.stdout is not search('killed=0')
+
+    - name: Flush the LightDM restart so the unlocked autologin session is live
+      ansible.builtin.meta: flush_handlers
+
+    - name: Start qemu-guest-agent (static unit, never enabled here)
+      ansible.builtin.systemd:
+        name: qemu-guest-agent
+        state: started
+
+    - name: Harden the SSH daemon configuration
+      ansible.builtin.copy:
+        src: ../files/00-agent-sshd.conf
+        dest: /etc/ssh/sshd_config.d/00-agent.conf
+        owner: root
+        group: root
+        mode: "0644"
+        validate: /usr/sbin/sshd -t -f %s
+      notify: Reload ssh
+
+    - name: Validate the assembled SSH daemon configuration
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false
+
+    - name: Ensure the system OpenCode config directory exists
+      ansible.builtin.file:
+        path: /etc/opencode
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the system OpenCode config
+      ansible.builtin.copy:
+        src: ../files/opencode.json
+        dest: /etc/opencode/opencode.json
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart t3code
+
+    - name: Ensure the system T3 policy directory exists
+      ansible.builtin.file:
+        path: /etc/t3code
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the managed T3 policy
+      ansible.builtin.copy:
+        src: ../files/t3code-policy.json
+        dest: /etc/t3code/policy.json
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart t3code
+
+    - name: Download the pinned OpenCode archive
+      ansible.builtin.get_url:
+        url: "{{ opencode_url }}"
+        dest: "/var/tmp/{{ opencode_archive }}"
+        owner: root
+        group: root
+        mode: "0644"
+        force: false
+
+    - name: Verify the pinned OpenCode archive hash
+      ansible.builtin.command:
+        argv:
+          - sha512sum
+          - "/var/tmp/{{ opencode_archive }}"
+      register: opencode_hash
+      changed_when: false
+      failed_when: opencode_hash.stdout.split()[0] != opencode_sha512_hex
+
+    - name: Ensure the pinned OpenCode install directory exists
+      ansible.builtin.file:
+        path: "{{ opencode_install_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the pinned OpenCode tree
+      ansible.builtin.unarchive:
+        src: "/var/tmp/{{ opencode_archive }}"
+        dest: "{{ opencode_install_dir }}"
+        remote_src: true
+        extra_opts:
+          - --strip-components=1
+        creates: "{{ opencode_install_dir }}/bin/opencode"
+      notify: Restart t3code
+
+    - name: Link the pinned OpenCode binary into PATH
+      ansible.builtin.file:
+        src: "{{ opencode_install_dir }}/bin/opencode"
+        dest: /usr/local/bin/opencode
+        state: link
+        force: true
+      notify: Restart t3code
+
+    - name: Download the pinned T3 archive
+      ansible.builtin.get_url:
+        url: "{{ t3_url }}"
+        dest: "/var/tmp/{{ t3_archive }}"
+        owner: root
+        group: root
+        mode: "0644"
+        force: false
+
+    - name: Verify the pinned T3 archive hash
+      ansible.builtin.command:
+        argv:
+          - sha256sum
+          - "/var/tmp/{{ t3_archive }}"
+      register: t3_hash
+      changed_when: false
+      failed_when: t3_hash.stdout.split()[0] != t3_sha256
+
+    - name: Install the pinned T3 tree
+      ansible.builtin.unarchive:
+        src: "/var/tmp/{{ t3_archive }}"
+        dest: /opt
+        remote_src: true
+        creates: "{{ t3_install_dir }}/t3"
+      notify: Restart t3code
+
+    - name: Link the pinned T3 binary into PATH
+      ansible.builtin.file:
+        src: "{{ t3_install_dir }}/t3"
+        dest: /usr/local/bin/t3
+        state: link
+        force: true
+      notify: Restart t3code
+
+    - name: Ensure the agent T3 home exists
+      ansible.builtin.file:
+        path: /home/agent/.t3
+        state: directory
+        owner: agent
+        group: agent
+        mode: "0755"
+
+    # T3 v0.1.12 refuses a relay it did not place itself and spawns the managed
+    # binary from t3code.service once the account is linked, so the pinned
+    # cloudflared is staged here before the link step runs. No PATH override,
+    # no separate relay unit and no .lock file are created by this playbook.
+    - name: Ensure the managed T3 relay directory exists
+      ansible.builtin.file:
+        path: "{{ t3_relay_install_dir }}"
+        state: directory
+        owner: agent
+        group: agent
+        mode: "0755"
+
+    - name: Install the pinned T3 relay binary
+      # force: false keeps a converge from re-fetching 40 MB; with checksum set
+      # the module still hashes the local copy and re-downloads on mismatch.
+      ansible.builtin.get_url:
+        url: "{{ t3_relay_url }}"
+        dest: "{{ t3_relay_binary }}"
+        owner: agent
+        group: agent
+        mode: "0755"
+        checksum: "sha256:{{ t3_relay_sha256 }}"
+        force: false
+      notify: Restart t3code
+
+    # tools/ansible.sh decrypts secrets/secrets.json on the desktop with
+    # tools/with-secrets.sh and exposes the values only in this controller process.
+    # Ansible reads exactly one decrypted variable, the guest runtime credential; no
+    # task consumes the Proxmox values, and the age key content never enters the
+    # environment (only its file path does).
+    - name: Read the single runtime credential from the controller environment (never logged)
+      ansible.builtin.set_fact:
+        agent_dev_secrets:
+          NEURALWATT_API_KEY: "{{ lookup('ansible.builtin.env', 'NEURALWATT_API_KEY') }}"
+      no_log: true
+
+    - name: Require a non-empty Neuralwatt key
+      ansible.builtin.assert:
+        that:
+          - agent_dev_secrets.NEURALWATT_API_KEY | default('') | length > 0
+        fail_msg: NEURALWATT_API_KEY is missing or empty in the controller environment
+        quiet: true
+      no_log: true
+
+    - name: Ensure the agent OpenCode config directory exists
+      ansible.builtin.file:
+        path: /home/agent/.config/opencode
+        state: directory
+        owner: agent
+        group: agent
+        mode: "0700"
+
+    - name: Install the Neuralwatt provider credential file
+      ansible.builtin.copy:
+        dest: /home/agent/.config/opencode/neuralwatt.key
+        content: "{{ agent_dev_secrets.NEURALWATT_API_KEY }}"
+        owner: agent
+        group: agent
+        mode: "0600"
+      no_log: true
+      notify: Restart t3code
+
+    - name: Install the t3code systemd unit
+      ansible.builtin.copy:
+        src: ../files/t3code.service
+        dest: /etc/systemd/system/t3code.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart t3code
+
+    - name: Flush pending restarts before enabling the service
+      ansible.builtin.meta: flush_handlers
+
+    - name: Enable and start t3code
+      ansible.builtin.systemd:
+        name: t3code
+        enabled: true
+        state: started
+
+    # Post-reboot acceptance: the guest must come back on the standard kernel with SSH,
+    # cloud-init and the guest agent alive. This fails loudly instead of silently leaving
+    # the guest on the cloud kernel.
+    - name: Re-read the running kernel
+      ansible.builtin.setup:
+        filter:
+          - ansible_kernel
+
+    - name: Re-gather service facts after the kernel reboot
+      ansible.builtin.service_facts:
+
+    - name: Stat the cloud-init boot-finished marker
+      ansible.builtin.stat:
+        path: /var/lib/cloud/instance/boot-finished
+      register: cloud_init_boot_finished
+
+    - name: Re-query the installed cloud kernel image packages
+      ansible.builtin.shell: |
+        set -eu
+        dpkg-query -W -f='${binary:Package} ${db:Status-Abbrev}\n' \
+          'linux-image-*cloud-amd64' 2>/dev/null | awk '$2 ~ /^i/ {print $1}'
+      register: cloud_kernel_packages_after
+      changed_when: false
+
+    - name: Read the running kernel module tree for the VM display and virtio drivers
+      ansible.builtin.shell: |
+        set -eu
+        for mod in gpu/drm/tiny/bochs block/virtio_blk scsi/virtio_scsi net/virtio_net; do
+          if ls "/lib/modules/{{ ansible_kernel }}/kernel/drivers/${mod}.ko"* >/dev/null 2>&1; then
+            printf '%s=present\n' "$mod"
+          else
+            printf '%s=MISSING\n' "$mod"
+          fi
+        done
+      register: running_kernel_drivers
+      changed_when: false
+
+    - name: Require the single standard kernel with drivers, SSH, cloud-init and guest agent
+      ansible.builtin.assert:
+        that:
+          - "'cloud-amd64' not in ansible_kernel"
+          - cloud_kernel_packages_after.stdout_lines | length == 0
+          - "'MISSING' not in running_kernel_drivers.stdout"
+          - cloud_init_boot_finished.stat.exists
+          - ansible_facts.services['ssh.service'].state == 'running'
+          - ansible_facts.services['qemu-guest-agent.service'].state == 'running'
+        fail_msg: >-
+          Running kernel {{ ansible_kernel }}; remaining cloud packages
+          {{ cloud_kernel_packages_after.stdout_lines }}; drivers
+          {{ running_kernel_drivers.stdout_lines }}; SSH/cloud-init/qemu-guest-agent may
+          not have returned after the reboot.
+        quiet: true
+
+  handlers:
+    - name: Restart LightDM for an unlocked session
+      # Fires only when the light-locker autostart mask changes, so a repeated converge keeps
+      # the live autologin session and never restarts LightDM again.
+      ansible.builtin.systemd:
+        name: lightdm
+        state: restarted
+
+    - name: Reload ssh
+      ansible.builtin.systemd:
+        name: ssh
+        state: reloaded
+
+    - name: Restart t3code
+      ansible.builtin.systemd:
+        name: t3code
+        state: restarted
+        daemon_reload: true

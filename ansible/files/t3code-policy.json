@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "organization": "homelab-proxmox",
+  "settings": {
+    "providerInstances.opencode": {
+      "value": {
+        "driver": "opencode",
+        "enabled": true,
+        "config": {
+          "enabled": true,
+          "binaryPath": "/usr/local/bin/opencode"
+        }
+      },
+      "locked": true
+    },
+    "defaultModelSelection": {
+      "value": {
+        "instanceId": "opencode",
+        "model": "neuralwatt/mimo-v2.6-pro"
+      },
+      "locked": true
+    }
+  },
+  "limits": {
+    "clients": [
+      "desktop",
+      "local-browser",
+      "remote"
+    ],
+    "connect": true,
+    "updates": {
+      "mode": "off",
+      "allowNightly": false
+    },
+    "providers": {
+      "allowedDrivers": [
+        "opencode"
+      ],
+      "instances": {
+        "opencode": {
+          "locked": true,
+          "environment": [
+            {
+              "name": "OPENCODE_CONFIG",
+              "value": "/etc/opencode/opencode.json"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

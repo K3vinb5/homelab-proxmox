@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Screen Locker
+# Per-user XDG autostart mask for /etc/xdg/autostart/light-locker.desktop. The agent VM is
+# an unattended graphical sandbox, so the idle screen lock must not start with the session.
+Hidden=true
