@@ -84,6 +84,8 @@
           pin: "{{ uv_version }}"
         - name: bun
           pin: "{{ bun_version }}"
+        - name: bw
+          pin: "{{ bw_version }}"
       loop_control:
         label: "{{ item.name }}"
         index_var: tooling_cli_verify_index

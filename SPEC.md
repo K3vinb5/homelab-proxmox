@@ -349,12 +349,14 @@ Ansible and unchanged.
 
 ### D15 — Agent tooling, skills, and ArtCraft packages are pinned and code-managed
 
-The agent guest gains five OpenCode skills (`gitea`, `design-taste-frontend`,
-`opencode-plugin-api`, `skill-creator`, and `image-manipulation-image-magick`) under
+The agent guest gains six OpenCode skills (`gitea`, `design-taste-frontend`,
+`opencode-plugin-api`, `repo-dependency-management`, `skill-creator`, and
+`image-manipulation-image-magick`) under
 `/etc/opencode/skills`, with exact-set cleanup. `frontend-design` is replaced by
 `design-taste-frontend` from `Leonxlnx/taste-skill` at commit
 `952435f63acece7d2fcb4b4d3c1786c1c43603e0` (MIT). The shared tools are pinned upstream
-release artifacts: `gh 2.100.0`, `tea 0.16.0`, `uv 0.13.9`, and `bun 1.3.8`. All nine
+release artifacts: `gh 2.100.0`, `tea 0.16.0`, `uv 0.13.9`, `bun 1.3.8`, and Bitwarden
+CLI `bw 2026.11.2`. All nine
 ArtCraft/MailCraft `.deb` packages are pinned to exact versions and checksums in
 `ansible/vars/craft.yml`; exact installed dpkg versions are preserved and mismatches fail.
 `gh`/`tea` auth files are restored from SOPS ciphertext. Go, OpenProject, and MCP
