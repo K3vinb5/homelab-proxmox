@@ -14,8 +14,8 @@ This is the reviewed implementation specification for bringing `agent-dev`'s man
 
 Include:
 
-1. Five selected skills: `gitea`, `design-taste-frontend` (tasteskill 2.5.1 from `Leonxlnx/taste-skill` at commit `952435f63acece7d2fcb4b4d3c1786c1c43603e0`, MIT), `opencode-plugin-api`, `skill-creator`, and `image-manipulation-image-magick`. The OpenProject skill and its Go-built CLI are intentionally out of scope.
-2. General user tools matching current versions where installed: `gh 2.100.0`, `tea 0.16.0`, `uv 0.13.9`, and one selected Bun stable release. Go and OpenProject CLI are not included.
+1. Six selected skills: `gitea`, `design-taste-frontend` (tasteskill 2.5.1 from `Leonxlnx/taste-skill` at commit `952435f63acece7d2fcb4b4d3c1786c1c43603e0`, MIT), `opencode-plugin-api`, `repo-dependency-management`, `skill-creator`, and `image-manipulation-image-magick`. The OpenProject skill and its Go-built CLI are intentionally out of scope.
+2. General user tools matching current versions where installed: `gh 2.100.0`, `tea 0.16.0`, `uv 0.13.9`, `bun 1.3.8`, and Bitwarden CLI `bw 2026.11.2`. Go and OpenProject CLI are not included.
 3. All nine ArtCraft `.deb` packages, including MailCraft, with every artifact pinned and checksum verified.
 4. No MCP configuration in this change. MCP porting is deferred until the exact server list is separately discussed and approved.
 5. Existing `gh` and `tea` authentication migrated into the single SOPS JSON and restored without printing credentials.
@@ -32,7 +32,7 @@ Exclude:
 
 | Content | Repository path | Guest destination |
 |---|---|---|
-| Five skill trees | `ansible/files/skills/<name>/` | `/etc/opencode/skills/<name>/` |
+| Six skill trees | `ansible/files/skills/<name>/` | `/etc/opencode/skills/<name>/` |
 | OpenCode system config | `ansible/files/opencode.json` | `/etc/opencode/opencode.json` |
 | T3 service | `ansible/files/t3code.service` | `/etc/systemd/system/t3code.service` |
 | Shared install/verify tasks | `ansible/tasks/` | Invoked by `agent-dev.yml` and `verify.yml` |
@@ -56,9 +56,9 @@ All downloaded artifacts use a committed URL and checksum. Existing exact packag
 | DeckCraft | 0.20.0 | `deckcraft-0.20.0-linux-x86_64.deb` | `523211d540a89bf9e9750ed08dfe5b00a35a7c33e8b0fba3175d542601be58b7` |
 | VectorCraft | 0.25.3 | `vectorcraft-0.25.3-linux-x86_64.deb` | `5f6833ad9c996fb77666905ea4dc7ac757a5915ad7a0992646601720d63e4ec4` |
 | AniCraft | 0.3.0 | `anicraft-0.3.0-linux-x86_64.deb` | `764c5950435a77f84322456edebbba76dd93e274bfce1e05e90a9ce247a28d08` |
-| MailCraft | 0.45.0 | `mailcraft-0.45.0-linux-x86_64.deb` | `85c6d08662c8b4fb9f5729f663d56949b6d1ece89c39d80288ce0496afe1e358` |
+| MailCraft | 0.17.1 | `mailcraft-0.17.1-linux-x86_64.deb` | `d1255ce0ae4a9ef4e0223ff844981cedb8ef0b6dcc49a49ac55c547045fe6ad2` |
 
-The eight ArtCraft apps are released under GitHub `storytold/<product>`; MailCraft is released under GitHub `ZIDAN44/mailcraft`. Exact URLs and checksums are pinned in `ansible/vars/craft.yml`. Install as `/opt/artcraft/<product>/<archive>`, create `/usr/local/bin/<product>` and `/usr/local/bin/<product>-cli` symlinks, then install the `.deb` with `dpkg -i` and require `apt-get -f install` to produce no dependency fixups.
+The eight ArtCraft apps are released under GitHub `storytold/<product>`; MailCraft is released under GitHub `UCSLabs/mailcraft`. Exact URLs and checksums are pinned in `ansible/vars/craft.yml`. Install as `/opt/artcraft/<product>/<archive>`, create `/usr/local/bin/<product>` and `/usr/local/bin/<product>-cli` symlinks, then install the `.deb` with `dpkg -i` and require `apt-get -f install` to produce no dependency fixups.
 
 ### Controller-visible tools and build dependencies
 
@@ -86,14 +86,14 @@ Before deployment:
 
 - Artifact download-and-checksum verification.
 - Ansible syntax and lint; YAML/JSON validation.
-- Skill source comparison and five valid frontmatters.
+- Skill source comparison and six valid frontmatters.
 - Terraform remains unchanged and expects no infrastructure drift.
 
 After deployment:
 
 1. First Ansible run converges with no failed/unreachable tasks.
 2. Second run reports `changed=0`, no reboot, and no package repairs.
-3. Five installed skills match source exactly, including recursive exact-set cleanup.
+3. Six installed skills match source exactly, including recursive exact-set cleanup.
 4. `gh --version`, `tea --version`, `uv --version`, and `bun --version` match their pins.
 5. All nine ArtCraft packages report their pinned versions and their `-cli --help` commands execute.
 6. `gh auth status` and `tea whoami` succeed using restored credentials without exposing tokens.

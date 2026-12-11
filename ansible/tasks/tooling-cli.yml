@@ -1,5 +1,5 @@
 ---
-# Install the pinned user tools (gh, tea, uv, bun), skill runtime packages, and
+# Install the pinned user tools (gh, tea, uv, bun, bw), skill runtime packages, and
 # the two restored CLI credentials. Include from agent-dev.yml:
 #   - name: Include the pinned tooling CLI tasks
 #     ansible.builtin.include_tasks: ../tasks/tooling-cli.yml
@@ -40,6 +40,7 @@
         - "{{ tea_install_dir }}"
         - "{{ uv_install_dir }}"
         - "{{ bun_install_dir }}"
+        - "{{ bw_install_dir }}"
 
     # force: false keeps a converge from re-fetching the artifacts; with checksum
     # set the module still hashes the local copy and re-downloads on mismatch.
@@ -71,6 +72,16 @@
         group: "{{ tooling_cli_tool_group }}"
         mode: "0644"
         checksum: "sha256:{{ bun_sha256 }}"
+        force: false
+
+    - name: Download the pinned Bitwarden CLI archive
+      ansible.builtin.get_url:
+        url: "{{ bw_url }}"
+        dest: "{{ tooling_cli_stage_dir }}/{{ bw_archive }}"
+        owner: "{{ tooling_cli_tool_owner }}"
+        group: "{{ tooling_cli_tool_group }}"
+        mode: "0644"
+        checksum: "sha256:{{ bw_sha256 }}"
         force: false
 
     - name: Download the pinned tea binary
@@ -112,6 +123,15 @@
         extra_opts:
           - -j
         creates: "{{ bun_binary }}"
+
+    - name: Install the pinned Bitwarden CLI tree
+      ansible.builtin.unarchive:
+        src: "{{ tooling_cli_stage_dir }}/{{ bw_archive }}"
+        dest: "{{ bw_install_dir }}"
+        remote_src: true
+        extra_opts:
+          - -j
+        creates: "{{ bw_binary }}"
 
     - name: Link the pinned tools into PATH
       ansible.builtin.file:

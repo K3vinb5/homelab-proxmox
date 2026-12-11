@@ -41,6 +41,13 @@ bun_sha256: "0322b17f0722da76a64298aad498225aedcbf6df1008a1dee45e16ecb226a3f1"
 bun_install_dir: "{{ tooling_cli_opt_root }}/bun-{{ bun_version }}"
 bun_binary: "{{ bun_install_dir }}/bun"
 
+bw_version: "2026.11.2"
+bw_archive: "bw-oss-linux-{{ bw_version }}.zip"
+bw_url: "https://github.com/bitwarden/clients/releases/download/cli-v{{ bw_version }}/{{ bw_archive }}"
+bw_sha256: "c03ed7f6612a39e9850b53db9154358e301679a162b06f31acd428be3fa6bd88"
+bw_install_dir: "{{ tooling_cli_opt_root }}/bw-{{ bw_version }}"
+bw_binary: "{{ bw_install_dir }}/bw"
+
 # Symlink name -> versioned binary. Verification asserts both ends of every pair.
 tooling_cli_symlinks:
   - name: gh
@@ -51,6 +58,8 @@ tooling_cli_symlinks:
     src: "{{ uv_binary }}"
   - name: bun
     src: "{{ bun_binary }}"
+  - name: bw
+    src: "{{ bw_binary }}"
 
 # Skill runtime packages for the managed skill trees (ImageMagick, Python YAML
 # bindings, curl, jq, git, bash, and unzip for the Bun release zip). Node 22+ and
