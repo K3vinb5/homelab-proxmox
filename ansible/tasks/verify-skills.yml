@@ -6,12 +6,15 @@
     opencode_skills_owner: root
     opencode_skills_group: root
     opencode_skill_names:
-      - design-taste-frontend
+      - flutter-ui-design
+      - frontend-design
       - gitea
       - image-manipulation-image-magick
       - opencode-plugin-api
+      - qt-ui-design
       - repo-dependency-management
       - skill-creator
+      - web-design-guidelines
   block:
     - name: Index the expected OpenCode skill sources on the controller
       ansible.builtin.find:
@@ -66,7 +69,7 @@
             (opencode_skill_verify_installed_entries.files | map(attribute='path') |
             map('replace', opencode_skills_target_root ~ '/', '') | sort) ==
             opencode_skill_verify_expected_paths
-        fail_msg: The machine-wide OpenCode skill root or exact five-skill tree is incorrect
+        fail_msg: The machine-wide OpenCode skill root or exact nine-skill tree is incorrect
         quiet: true
 
     - name: Stat every managed OpenCode skill entry
