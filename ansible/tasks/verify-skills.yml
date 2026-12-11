@@ -10,6 +10,7 @@
       - gitea
       - image-manipulation-image-magick
       - opencode-plugin-api
+      - repo-dependency-management
       - skill-creator
   block:
     - name: Index the expected OpenCode skill sources on the controller

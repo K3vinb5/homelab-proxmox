@@ -594,7 +594,7 @@ not part of the current Ansible design.
   `skills/taste-skill` content copied byte-for-byte into
   `ansible/files/skills/design-taste-frontend`.
 - Removed the OpenProject skill and all Go/OpenProject CLI work after scope reduction.
-- Added pinned `gh 2.100.0`, `tea 0.16.0`, `uv 0.13.9`, `bun 1.3.8`, nine exact
+- Added pinned `gh 2.100.0`, `tea 0.16.0`, `uv 0.13.9`, `bun 1.3.8`, `bw 2026.11.2`, nine exact
   ArtCraft/MailCraft `.deb` packages, and the selected skill runtime packages through
   Ansible task files. Existing exact ArtCraft versions are preserved; mismatches fail.
 - Migrated existing `gh` and `tea` auth files into `secrets/secrets.json` as SOPS
@@ -613,3 +613,12 @@ not part of the current Ansible design.
 - Not yet applied to `agent-dev`: no Ansible converge, no live CLI/package/skill checks,
   and no second-run `changed=0` for this slice. The next gate is independent review,
   then a feature branch/PR.
+
+## 2026-12-11 Add Bitwarden CLI and repository dependency skill
+
+- Added pinned Bitwarden CLI `bw 2026.11.2` from the official `bw-oss-linux` native
+  release artifact (`c03ed7f6612a39e9850b53db9154358e301679a162b06f31acd428be3fa6bd88`)
+  to the existing tooling CLI install/verify pattern.
+- Added `repo-dependency-management` skill documenting dependency types, pinning,
+  placement, install/verification wiring, secret handling, and PR discipline.
+- No guest apply or live `bw` authentication setup is included in this change.
