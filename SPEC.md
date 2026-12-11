@@ -349,12 +349,13 @@ Ansible and unchanged.
 
 ### D15 — Agent tooling, skills, and ArtCraft packages are pinned and code-managed
 
-The agent guest gains six OpenCode skills (`gitea`, `design-taste-frontend`,
+The agent guest gains nine OpenCode skills (`frontend-design`,
+`web-design-guidelines`, `qt-ui-design`, `flutter-ui-design`, `gitea`,
 `opencode-plugin-api`, `repo-dependency-management`, `skill-creator`, and
-`image-manipulation-image-magick`) under
-`/etc/opencode/skills`, with exact-set cleanup. `frontend-design` is replaced by
-`design-taste-frontend` from `Leonxlnx/taste-skill` at commit
-`952435f63acece7d2fcb4b4d3c1786c1c43603e0` (MIT). The shared tools are pinned upstream
+`image-manipulation-image-magick`) under `/etc/opencode/skills`, with exact-set
+cleanup. The four frontend skills replace the oversized `design-taste-frontend`
+taste skill and are pinned to upstream commits/content-tree hashes in
+`docs/agent-dev-tooling-design.md`. The shared tools are pinned upstream
 release artifacts: `gh 2.100.0`, `tea 0.16.0`, `uv 0.13.9`, `bun 1.3.8`, and Bitwarden
 CLI `bw 2026.11.2`. All nine
 ArtCraft/MailCraft `.deb` packages are pinned to exact versions and checksums in
@@ -364,8 +365,8 @@ configuration are intentionally out of scope. The `t3code` unit no longer sets
 `NoNewPrivileges`, so T3/OpenCode child shells can exercise sudo/setuid workflows in the
 development VM.
 
-`design-taste-frontend` additionally requires Node 22+ and Chrome/Edge/Chromium at runtime;
-those are documented open dependencies rather than general packages in this slice.
+The four frontend skills are instruction-only in this slice and add no extra runtime
+package requirement.
 
 ## Acceptance gates
 
@@ -376,7 +377,7 @@ those are documented open dependencies rather than general packages in this slic
 - The plan shows only intended resources, contains no deletes or replacements, and never
   prints the API token, the SSH private key or a secret value.
 - The image SHA512, seed SHA256 and artifact hashes are recorded.
-- Tooling pins, five skill frontmatters, ArtCraft package pins, and SOPS ciphertext-only
+- Tooling pins, nine skill frontmatters, ArtCraft package pins, and SOPS ciphertext-only
   secrets pass their static checks.
 - The user reviews the plan and confirms `192.168.1.211`.
 

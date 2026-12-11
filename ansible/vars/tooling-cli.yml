@@ -62,9 +62,9 @@ tooling_cli_symlinks:
     src: "{{ bw_binary }}"
 
 # Skill runtime packages for the managed skill trees (ImageMagick, Python YAML
-# bindings, curl, jq, git, bash, and unzip for the Bun release zip). Node 22+ and
-# Chromium for design-taste-frontend remain open runtime dependencies and are
-# deliberately not installed here. Go and OpenProject CLI are out of scope.
+# bindings, curl, jq, git, bash, and unzip for the Bun release zip). The selected
+# frontend skills are instruction-only and add no extra runtime dependency here.
+# Go and OpenProject CLI are out of scope.
 tooling_cli_skill_packages:
   - imagemagick
   - python3-yaml

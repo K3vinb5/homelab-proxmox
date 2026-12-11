@@ -631,3 +631,38 @@ not part of the current Ansible design.
   `d1255ce0ae4a9ef4e0223ff844981cedb8ef0b6dcc49a49ac55c547045fe6ad2`.
 - Verified the official GitHub release digest and the downloaded Debian package
   contents (`/usr/bin/mailcraft`, `/usr/bin/mailcraft-cli`).
+
+
+## 2026-12-11 Replace oversized taste-skill with proven frontend skills
+
+- Replaced `design-taste-frontend` with `frontend-design`, `web-design-guidelines`,
+  `qt-ui-design`, and `flutter-ui-design` in both `ansible/files/skills` and the
+  requested desktop `~/.agents/skills` copy.
+- Pinned sources: `anthropics/skills` `frontend-design` commit `c82f95bc9d46711013adb11f692bcd915f559ce0`,
+  `vercel-labs/agent-skills` `web-design-guidelines` commit `18e8440f8e9eebe072fe1617bf19af957e942a97`,
+  `TheQtCompanyRnD/agent-skills` `qt-ui-design` commit `6b14b705c2cda548cf7d40d0473320ffea5bb642`,
+  and `thienqo/flutter-skills` `flutter-ui-design` commit `a696db8a7768d37c47a3f7d63d8dbf083ddc8b47`;
+  content-tree hashes are recorded in `docs/agent-dev-tooling-design.md`.
+- Updated the managed exact-set verification from six to nine skills and removed the
+  taste-skill Node/Chromium runtime note.
+- The earlier taste-skill upstream browser-test follow-up is closed by removal: the
+  skill, its scripts, and its Node/Chromium runtime needs are no longer vendored.
+- Redefined the skill content-tree hash path-independently (newline-joined
+  `<file-sha256>  <relative-path>` lines ordered by bytewise relative path, no
+  trailing newline) because the earlier pipeline hashed absolute staging paths and
+  was not reproducible; Python and shell implementations now agree on all four values.
+- Static checks on this branch: nine `SKILL.md` frontmatters parse with matching
+  names; tree hashes match the pin table; repo and `~/.agents/skills` copies are
+  byte-identical; each folder is byte-identical to its pinned upstream commit
+  (`diff -r` against the pinned checkout); `yamllint` clean with `ansible/.yamllint`;
+  all three playbooks pass `--syntax-check`; locked `ansible-lint 26.11.1`
+  (`ansible/.ansible-lint`, profile moderate) reports 0 failures/0 warnings on all
+  three playbooks and their includes (production profile passed); `git diff --check`
+  clean. The older 12-finding lint baseline is not reproducible with the locked
+  toolchain and this change introduces no findings.
+- Vendored content is 11 Markdown files and 2 license texts with no scripts; all URLs
+  are upstream documentation links. `web-design-guidelines` retains one upstream
+  install note with a `curl` download at a `<SHA>` placeholder; the referenced file is
+  already vendored and the placeholder cannot resolve.
+- The frontend replacement is a repository/host skill source change only; no Ansible
+  converge or guest runtime verification is claimed until the normal deployment gate.
