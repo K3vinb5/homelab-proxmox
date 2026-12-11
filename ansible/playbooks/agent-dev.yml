@@ -460,6 +460,15 @@
       loop: "{{ opencode_agent_file_names }}"
       notify: Restart t3code
 
+    - name: Include the pinned tooling CLI tasks
+      ansible.builtin.include_tasks: ../tasks/tooling-cli.yml
+
+    - name: Include the pinned ArtCraft package tasks
+      ansible.builtin.include_tasks: ../tasks/craft.yml
+
+    - name: Include the machine-wide OpenCode skills tasks
+      ansible.builtin.include_tasks: ../tasks/skills.yml
+
     - name: Install the Neuralwatt provider credential file
       ansible.builtin.copy:
         dest: /home/agent/.config/opencode/neuralwatt.key

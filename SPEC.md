@@ -347,6 +347,24 @@ decrypts only into the desktop process environment, which gives Ansible the same
 controller-side trust with fewer moving parts. Guest OpenCode/T3 downloads stay pinned in
 Ansible and unchanged.
 
+### D15 — Agent tooling, skills, and ArtCraft packages are pinned and code-managed
+
+The agent guest gains five OpenCode skills (`gitea`, `design-taste-frontend`,
+`opencode-plugin-api`, `skill-creator`, and `image-manipulation-image-magick`) under
+`/etc/opencode/skills`, with exact-set cleanup. `frontend-design` is replaced by
+`design-taste-frontend` from `Leonxlnx/taste-skill` at commit
+`952435f63acece7d2fcb4b4d3c1786c1c43603e0` (MIT). The shared tools are pinned upstream
+release artifacts: `gh 2.100.0`, `tea 0.16.0`, `uv 0.13.9`, and `bun 1.3.8`. All nine
+ArtCraft/MailCraft `.deb` packages are pinned to exact versions and checksums in
+`ansible/vars/craft.yml`; exact installed dpkg versions are preserved and mismatches fail.
+`gh`/`tea` auth files are restored from SOPS ciphertext. Go, OpenProject, and MCP
+configuration are intentionally out of scope. The `t3code` unit no longer sets
+`NoNewPrivileges`, so T3/OpenCode child shells can exercise sudo/setuid workflows in the
+development VM.
+
+`design-taste-frontend` additionally requires Node 22+ and Chrome/Edge/Chromium at runtime;
+those are documented open dependencies rather than general packages in this slice.
+
 ## Acceptance gates
 
 ### Before any apply
@@ -356,6 +374,8 @@ Ansible and unchanged.
 - The plan shows only intended resources, contains no deletes or replacements, and never
   prints the API token, the SSH private key or a secret value.
 - The image SHA512, seed SHA256 and artifact hashes are recorded.
+- Tooling pins, five skill frontmatters, ArtCraft package pins, and SOPS ciphertext-only
+  secrets pass their static checks.
 - The user reviews the plan and confirms `192.168.1.211`.
 
 ### After an approved apply
@@ -388,7 +408,9 @@ status/schema, guest agent, Ansible idempotency, XFCE session, observed input an
 screenshot, T3 loopback/policy, an OpenCode provider-authenticated minimal request, zero
 failed services, and then the same checks after a rebuild. They passed on the current
 guest on 2026-12-09 (evidence 40–43): core `ok=19 changed=0`, GUI `ok=31 changed=2` with
-`42-xfce-guided.png`, and exact `PROVIDER_OK`. Static checks alone are never sufficient.
+`42-xfce-guided.png`, and exact `PROVIDER_OK`. Static checks alone are never sufficient. The tooling/skills/craft slice still requires a
+real guest converge, second-run `changed=0`, and live CLI/package/skill checks before it
+can be considered deployed.
 
 With T3 Connect enabled, `verify.yml` additionally asserts the pinned relay binary and
 `relayClient.status=available`, `source=managed`, `version=2026.10.4` and the exact managed

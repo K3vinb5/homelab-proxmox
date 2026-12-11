@@ -1,0 +1,43 @@
+---
+# Offline decision-seam test for ansible/tasks/craft.yml. Run with:
+#   uv run --project ansible --locked --no-sync ansible-playbook --syntax-check ansible/tests/craft-package-fixtures.yml
+#   uv run --project ansible --locked --no-sync ansible-playbook --connection=local \
+#     -i localhost, ansible/tests/craft-package-fixtures.yml --skip-tags craft-apply
+# It never downloads or installs anything: the dpkg-query seam is replayed.
+- name: Test ArtCraft package decision logic
+  hosts: localhost
+  gather_facts: false
+  become: false
+
+  tasks:
+    - name: Load the ArtCraft pins
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir | dirname }}/vars/craft.yml"
+
+    - name: Start with an empty dpkg fixture
+      ansible.builtin.set_fact:
+        craft_dpkg_query_fixture: []
+
+    - name: Build an all-installed fixture from the real pins
+      ansible.builtin.set_fact:
+        craft_dpkg_query_fixture: >-
+          {{ craft_dpkg_query_fixture + [{
+               'item': item,
+               'stdout': 'install ok installed|' ~ item.dpkg_version,
+               'rc': 0
+             }] }}
+      loop: "{{ craft_deb_artifacts }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Replay the ArtCraft decide block
+      ansible.builtin.include_tasks: ../tasks/craft.yml
+      tags: [craft-decide]
+
+    - name: Require a no-op plan for exact installed versions
+      ansible.builtin.assert:
+        that:
+          - craft_package_plan | length == craft_deb_artifacts | length
+          - craft_fresh_installs | length == 0
+        fail_msg: Exact installed fixture should require no fresh installs
+        quiet: true

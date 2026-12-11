@@ -14,7 +14,6 @@ Environment=OPENCODE_CONFIG=/etc/opencode/opencode.json
 ExecStart=/usr/local/bin/t3 serve --host 127.0.0.1 --port 3773 --base-dir /home/agent/.t3
 Restart=always
 RestartSec=2
-NoNewPrivileges=true
 
 [Install]
 WantedBy=multi-user.target

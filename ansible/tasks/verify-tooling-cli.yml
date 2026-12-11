@@ -1,0 +1,210 @@
+---
+# Read-only verification of the pinned tooling CLI set, skill runtime packages,
+# and the restored gh/tea credentials. Never changes the guest; every command is
+# marked changed_when: false. Include from verify.yml:
+#   - name: Include the tooling CLI verification tasks
+#     ansible.builtin.include_tasks: ../tasks/verify-tooling-cli.yml
+#
+# Tags mirror ansible/tasks/tooling-cli.yml so offline fixture runs can verify a
+# subset; an untagged run checks everything.
+
+- name: Load the tooling CLI pins and paths
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir | dirname }}/vars/tooling-cli.yml"
+  tags: [always]
+
+- name: Verify the pinned tooling CLI binaries and PATH symlinks
+  tags: [tooling-cli-tools]
+  block:
+    - name: Stat every tooling CLI PATH symlink
+      ansible.builtin.stat:
+        path: "{{ tooling_cli_bin_dir }}/{{ item.name }}"
+      loop: "{{ tooling_cli_symlinks }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: tooling_cli_verify_links
+      changed_when: false
+
+    - name: Stat every pinned tooling CLI binary
+      ansible.builtin.stat:
+        path: "{{ item.src }}"
+      loop: "{{ tooling_cli_symlinks }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: tooling_cli_verify_binaries
+      changed_when: false
+
+    - name: Require the versioned binaries and their exact PATH symlinks
+      ansible.builtin.assert:
+        that:
+          - tooling_cli_verify_binaries.results[tooling_cli_verify_index].stat.exists
+          - tooling_cli_verify_binaries.results[tooling_cli_verify_index].stat.isreg
+          - tooling_cli_verify_binaries.results[tooling_cli_verify_index].stat.executable
+          - tooling_cli_verify_links.results[tooling_cli_verify_index].stat.exists
+          - tooling_cli_verify_links.results[tooling_cli_verify_index].stat.islnk
+          - tooling_cli_verify_links.results[tooling_cli_verify_index].stat.lnk_source == item.src
+        fail_msg: >-
+          Tooling CLI binary or PATH symlink for {{ item.name }} does not point at
+          its versioned install
+        quiet: true
+      loop: "{{ tooling_cli_symlinks }}"
+      loop_control:
+        label: "{{ item.name }}"
+        index_var: tooling_cli_verify_index
+
+    - name: Read the installed tool versions through their PATH symlinks
+      ansible.builtin.command:
+        argv:
+          - "{{ tooling_cli_bin_dir }}/{{ item.name }}"
+          - --version
+      loop: "{{ tooling_cli_symlinks }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: tooling_cli_verify_versions
+      changed_when: false
+
+    - name: Require every tool version to match its pin
+      ansible.builtin.assert:
+        that:
+          - >-
+            (tooling_cli_verify_versions.results[tooling_cli_verify_index].stdout
+            | regex_replace('\x1b\[[0-9;]*m', '') | trim) is
+            search('(^|\s)' ~ (item.pin | regex_escape) ~ '($|\s)')
+        fail_msg: >-
+          {{ item.name }} reports
+          '{{ tooling_cli_verify_versions.results[tooling_cli_verify_index].stdout }}',
+          expected pin {{ item.pin }}
+        quiet: true
+      loop:
+        - name: gh
+          pin: "{{ gh_version }}"
+        - name: tea
+          pin: "{{ tea_version }}"
+        - name: uv
+          pin: "{{ uv_version }}"
+        - name: bun
+          pin: "{{ bun_version }}"
+      loop_control:
+        label: "{{ item.name }}"
+        index_var: tooling_cli_verify_index
+
+- name: Verify the tooling CLI skill runtime packages
+  tags: [tooling-cli-packages]
+  block:
+    - name: Query every skill runtime package state
+      ansible.builtin.command:
+        argv:
+          - dpkg-query
+          - -W
+          - -f=${Status}
+          - "{{ item }}"
+      loop: "{{ tooling_cli_skill_packages }}"
+      loop_control:
+        label: "{{ item }}"
+      register: tooling_cli_verify_packages
+      changed_when: false
+
+    - name: Require every skill runtime package to be installed
+      ansible.builtin.assert:
+        that:
+          - tooling_cli_verify_packages.results[tooling_cli_verify_index].stdout == "install ok installed"
+        fail_msg: >-
+          {{ tooling_cli_verify_packages.results[tooling_cli_verify_index].item }}
+          is not installed:
+          '{{ tooling_cli_verify_packages.results[tooling_cli_verify_index].stdout }}'
+        quiet: true
+      loop: "{{ tooling_cli_skill_packages }}"
+      loop_control:
+        label: "{{ item }}"
+        index_var: tooling_cli_verify_index
+
+    # Debian may expose ImageMagick 6 or 7 command names; the skill accepts any of
+    # these, so verification records the set instead of pinning one spelling.
+    - name: Record the available ImageMagick command set
+      ansible.builtin.shell: |
+        set -eu
+        for cmd in magick convert identify; do
+          if command -v "$cmd" >/dev/null 2>&1; then
+            printf '%s=present\n' "$cmd"
+          else
+            printf '%s=absent\n' "$cmd"
+          fi
+        done
+      register: tooling_cli_verify_imagemagick
+      changed_when: false
+
+    - name: Require at least one ImageMagick command
+      ansible.builtin.assert:
+        that:
+          - "'present' in tooling_cli_verify_imagemagick.stdout"
+        fail_msg: >-
+          No ImageMagick command found; recorded set:
+          {{ tooling_cli_verify_imagemagick.stdout_lines }}
+        quiet: true
+
+- name: Verify the restored gh and tea credentials
+  tags: [tooling-cli-config]
+  block:
+    - name: Stat the restored gh and tea configuration files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ tooling_cli_gh_config_path }}"
+        - "{{ tooling_cli_tea_config_path }}"
+      loop_control:
+        label: "{{ item | basename }}"
+      register: tooling_cli_verify_configs
+      changed_when: false
+
+    - name: Require the restored configuration files at 0600
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isreg
+          - item.stat.mode == "0600"
+          - item.stat.pw_name == tooling_cli_config_owner
+          - item.stat.gr_name == tooling_cli_config_group
+          - item.stat.size > 0
+        fail_msg: "Restored CLI credential file is missing or incorrect: {{ item.item }}"
+        quiet: true
+      loop: "{{ tooling_cli_verify_configs.results }}"
+      loop_control:
+        label: "{{ item.item | basename }}"
+
+- name: Verify the restored credentials authenticate (never logged)
+  tags: [tooling-cli-auth]
+  block:
+    - name: Read gh auth status (never logged)
+      ansible.builtin.command:
+        argv:
+          - "{{ tooling_cli_bin_dir }}/gh"
+          - auth
+          - status
+      register: tooling_cli_verify_gh_auth
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Require gh authentication to succeed
+      ansible.builtin.assert:
+        that:
+          - tooling_cli_verify_gh_auth.rc == 0
+        fail_msg: gh auth status failed with the restored hosts.yml (rc={{ tooling_cli_verify_gh_auth.rc }})
+        quiet: true
+
+    - name: Read tea identity (never logged)
+      ansible.builtin.command:
+        argv:
+          - "{{ tooling_cli_bin_dir }}/tea"
+          - whoami
+      register: tooling_cli_verify_tea_auth
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Require tea authentication to succeed
+      ansible.builtin.assert:
+        that:
+          - tooling_cli_verify_tea_auth.rc == 0
+        fail_msg: tea whoami failed with the restored config.yml (rc={{ tooling_cli_verify_tea_auth.rc }})
+        quiet: true

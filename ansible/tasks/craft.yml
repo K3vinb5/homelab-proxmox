@@ -1,0 +1,209 @@
+---
+# Install the pinned ArtCraft/MailCraft Debian packages (pins in
+# ansible/vars/craft.yml, loaded by the included task itself.
+#
+# Semantics:
+#   - already installed at the exact pinned dpkg version: preserved, never
+#     re-downloaded, never reinstalled, never downgraded.
+#   - installed at any other dpkg version: hard failure, no silent replace.
+#   - absent: fresh install. The .deb is downloaded to /opt/artcraft/<name>/,
+#     its SHA256 is verified before dpkg can see it, the /usr/local/bin links
+#     are created, the package is installed with `dpkg -i`, and `apt-get -f
+#     install` must then produce no dependency fixups at all.
+#
+# Task groups: the decide block is pure logic over dpkg-query-shaped input and
+# is what the offline fixture tests replay; the apply block (tag
+# `craft-apply`) is the state-changing install work and is skipped by fixtures.
+- name: Load the ArtCraft pins and paths
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir | dirname }}/vars/craft.yml"
+  tags: [always]
+
+- name: Install the pinned ArtCraft Debian packages
+  tags: [craft-decide]
+  block:
+    - name: Reset the Craft package plan
+      ansible.builtin.set_fact:
+        craft_package_plan: []
+
+    - name: Read the dpkg status of every pinned Craft package
+      ansible.builtin.command:
+        argv:
+          - dpkg-query
+          - -W
+          - -f=${Status}|${Version}
+          - "{{ item.name }}"
+      loop: "{{ craft_deb_artifacts }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: craft_dpkg_query
+      changed_when: false
+      failed_when: false
+      when: craft_dpkg_query_fixture is not defined
+
+    - name: Replay fixture dpkg statuses
+      # Offline fixture-test seam: a fixture provides dpkg-query-shaped results
+      # (rc/stdout as `-f=${Status}|${Version}` would produce) and the probe
+      # above is skipped. Never set in a real converge.
+      ansible.builtin.set_fact:
+        craft_dpkg_query:
+          results: "{{ craft_dpkg_query_fixture }}"
+      when: craft_dpkg_query_fixture is defined
+
+    - name: Classify each pinned Craft package state
+      ansible.builtin.set_fact:
+        craft_package_plan: >-
+          {{ craft_package_plan + [{
+               'name': item.item.name,
+               'archive': item.item.archive,
+               'url': item.item.url,
+               'sha256': item.item.sha256,
+               'dpkg_version': item.item.dpkg_version,
+               'status': (item.stdout.split('|') + ['', ''])[0],
+               'found_version': (item.stdout.split('|') + ['', ''])[1]
+             }] }}
+      loop: "{{ craft_dpkg_query.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Refuse mismatched installed Craft package versions
+      ansible.builtin.assert:
+        that:
+          - (item.status != 'install ok installed') or (item.found_version == item.dpkg_version)
+        fail_msg: >-
+          {{ item.name }} is installed as dpkg version {{ item.found_version }},
+          which does not match the pinned {{ item.dpkg_version }}. Refusing to
+          downgrade or silently replace it; align the pin in Git or the guest
+          explicitly.
+        quiet: true
+      loop: "{{ craft_package_plan }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Build the fresh-install list for absent Craft packages
+      ansible.builtin.set_fact:
+        craft_fresh_installs: >-
+          {{ craft_package_plan | selectattr('status', 'ne', 'install ok installed') | list }}
+
+- name: Apply the pinned ArtCraft install plan
+  tags: [craft-apply]
+  block:
+    - name: Ensure the ArtCraft artifact root exists
+      ansible.builtin.file:
+        path: "{{ craft_deb_root }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Ensure the ArtCraft artifact directories for fresh installs
+      ansible.builtin.file:
+        path: "{{ craft_deb_root }}/{{ item.name }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop: "{{ craft_fresh_installs }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Download and verify pinned Craft Debian packages
+      ansible.builtin.get_url:
+        url: "{{ item.url }}"
+        dest: "{{ craft_deb_root }}/{{ item.name }}/{{ item.archive }}"
+        checksum: "sha256:{{ item.sha256 }}"
+        owner: root
+        group: root
+        mode: "0644"
+        force: false
+        timeout: 60
+      loop: "{{ craft_fresh_installs }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Discover files in every managed ArtCraft artifact directory
+      ansible.builtin.find:
+        paths: "{{ craft_deb_root }}/{{ item.name }}"
+        file_type: file
+        recurse: false
+        hidden: true
+      loop: "{{ craft_deb_artifacts }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: craft_artifact_file_entries
+      changed_when: false
+      failed_when: false
+
+    - name: Remove stale files from managed ArtCraft artifact directories
+      ansible.builtin.file:
+        path: "{{ item.1.path }}"
+        state: absent
+      loop: "{{ craft_artifact_file_entries.results | subelements('files') }}"
+      loop_control:
+        label: "{{ item.0.item.name }}/{{ item.1.path | basename }}"
+      when: item.1.path | basename != item.0.item.archive
+
+    - name: Discover unmanaged entries in the ArtCraft artifact root
+      ansible.builtin.find:
+        paths: "{{ craft_deb_root }}"
+        file_type: any
+        recurse: false
+        hidden: true
+      register: craft_artifact_root_entries
+      changed_when: false
+
+    - name: Remove unmanaged entries from the ArtCraft artifact root
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ craft_artifact_root_entries.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+      when: (item.path | basename) not in (craft_deb_artifacts | map(attribute='name') | list)
+
+    - name: Ensure the Craft /usr/local/bin symlinks to the packaged executables
+      ansible.builtin.file:
+        src: "/usr/bin/{{ item.0.name }}{{ item.1 }}"
+        dest: "{{ craft_bin_dir }}/{{ item.0.name }}{{ item.1 }}"
+        state: link
+        owner: root
+        group: root
+        force: true
+      loop: "{{ craft_deb_artifacts | product(['', '-cli']) | list }}"
+      loop_control:
+        label: "{{ item.0.name }}{{ item.1 }}"
+
+    - name: Install fresh Craft Debian packages with dpkg
+      ansible.builtin.command:
+        argv:
+          - dpkg
+          - -i
+          - "{{ craft_deb_root }}/{{ item.name }}/{{ item.archive }}"
+      loop: "{{ craft_fresh_installs }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: true
+
+    - name: Run apt-get -f install after the Craft dpkg installs
+      ansible.builtin.command:
+        argv:
+          - apt-get
+          - -y
+          - -f
+          - install
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+      register: craft_apt_fixup
+      changed_when: "'0 upgraded, 0 newly installed, 0 to remove' not in craft_apt_fixup.stdout"
+      when: craft_fresh_installs | length > 0
+
+    - name: Require apt-get -f install to do no work after Craft installs
+      ansible.builtin.assert:
+        that:
+          - "'0 upgraded, 0 newly installed, 0 to remove' in craft_apt_fixup.stdout"
+        fail_msg: >-
+          apt-get -f install produced dependency fixups after the Craft dpkg
+          installs; the pinned .debs must be self-sufficient on this guest.
+          Output: {{ craft_apt_fixup.stdout }}
+        quiet: true
+      when: craft_fresh_installs | length > 0
