@@ -415,6 +415,51 @@
         group: agent
         mode: "0700"
 
+    - name: Ensure the custom OpenCode agent directory exists
+      ansible.builtin.file:
+        path: /home/agent/.config/opencode/agents
+        state: directory
+        owner: agent
+        group: agent
+        mode: "0755"
+
+    - name: Discover entries in the managed OpenCode agent directory
+      ansible.builtin.find:
+        paths: /home/agent/.config/opencode/agents
+        file_type: any
+        recurse: false
+        hidden: true
+      register: opencode_agent_directory_entries
+
+    - name: Remove unmanaged OpenCode agent entries
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ opencode_agent_directory_entries.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+      when: (item.path | basename) not in opencode_agent_file_names
+      notify: Restart t3code
+
+    - name: Install the global OpenCode agent instructions
+      ansible.builtin.copy:
+        src: "{{ playbook_dir | dirname }}/files/opencode-AGENTS.md"
+        dest: /home/agent/.config/opencode/AGENTS.md
+        owner: agent
+        group: agent
+        mode: "0644"
+      notify: Restart t3code
+
+    - name: Install the custom OpenCode agent definitions
+      ansible.builtin.copy:
+        src: "{{ playbook_dir | dirname }}/files/opencode-agents/{{ item }}"
+        dest: "/home/agent/.config/opencode/agents/{{ item }}"
+        owner: agent
+        group: agent
+        mode: "0644"
+      loop: "{{ opencode_agent_file_names }}"
+      notify: Restart t3code
+
     - name: Install the Neuralwatt provider credential file
       ansible.builtin.copy:
         dest: /home/agent/.config/opencode/neuralwatt.key

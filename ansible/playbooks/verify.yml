@@ -16,6 +16,18 @@
     expected_relay_version: "2026.10.4"
     expected_relay_path: >-
       /home/agent/.t3/tools/cloudflared/2026.10.4/linux-x64/cloudflared
+    expected_opencode_agent_dir: /home/agent/.config/opencode/agents
+    expected_opencode_global_instructions: /home/agent/.config/opencode/AGENTS.md
+    expected_opencode_agent_files:
+      - ask.md
+      - build.md
+      - explore.md
+      - general.md
+      - plan.md
+      - reviewer.md
+      - summary.md
+      - title.md
+      - worker.md
 
   tasks:
     - name: Read the installed OpenCode version
@@ -111,6 +123,65 @@
           - managed_files.results[2].stat.pw_name == "agent"
           - managed_files.results[2].stat.gr_name == "agent"
           - managed_files.results[2].stat.size > 0
+
+    - name: Discover every entry in the custom OpenCode agent directory
+      ansible.builtin.find:
+        paths: "{{ expected_opencode_agent_dir }}"
+        file_type: any
+        recurse: false
+        hidden: true
+      register: installed_opencode_agents
+
+    - name: Require the exact custom OpenCode agent directory contents
+      ansible.builtin.assert:
+        that:
+          - >-
+            (installed_opencode_agents.files | map(attribute='path') |
+            map('basename') | sort) == (expected_opencode_agent_files | sort)
+        fail_msg: Installed OpenCode agents differ from the nine managed definitions
+        quiet: true
+
+    - name: Stat the global OpenCode instructions
+      ansible.builtin.stat:
+        path: "{{ expected_opencode_global_instructions }}"
+        checksum_algorithm: sha256
+      register: opencode_global_instructions
+
+    - name: Require the exact global OpenCode instructions
+      ansible.builtin.assert:
+        that:
+          - opencode_global_instructions.stat.exists
+          - opencode_global_instructions.stat.mode == "0644"
+          - opencode_global_instructions.stat.pw_name == "agent"
+          - opencode_global_instructions.stat.gr_name == "agent"
+          - >-
+            opencode_global_instructions.stat.checksum ==
+            (lookup('ansible.builtin.file', (playbook_dir | dirname) ~
+            '/files/opencode-AGENTS.md', rstrip=False) | hash('sha256'))
+        quiet: true
+
+    - name: Stat the custom OpenCode agent definitions
+      ansible.builtin.stat:
+        path: "{{ expected_opencode_agent_dir }}/{{ item }}"
+        checksum_algorithm: sha256
+      loop: "{{ expected_opencode_agent_files }}"
+      register: opencode_agent_definitions
+
+    - name: Require exact custom OpenCode agent contents and modes
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.mode == "0644"
+          - item.stat.pw_name == "agent"
+          - item.stat.gr_name == "agent"
+          - >-
+            item.stat.checksum ==
+            (lookup('ansible.builtin.file', (playbook_dir | dirname) ~
+            '/files/opencode-agents/' ~ item.item, rstrip=False) | hash('sha256'))
+        quiet: true
+      loop: "{{ opencode_agent_definitions.results }}"
+      loop_control:
+        label: "{{ item.item }}"
 
     - name: Require the guard-keyed credential indirection in OpenCode config
       ansible.builtin.command: >-

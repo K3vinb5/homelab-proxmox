@@ -49,3 +49,15 @@ opencode_install_dir: "/opt/opencode-{{ opencode_version }}"
 t3_install_dir: "/opt/t3-{{ t3_version }}-linux-x64"
 t3_relay_install_dir: "/home/agent/.t3/tools/cloudflared/{{ t3_relay_version }}/linux-x64"
 t3_relay_binary: "{{ t3_relay_install_dir }}/cloudflared"
+
+# This directory is wholly Ansible-managed; any other entry is removed on converge.
+opencode_agent_file_names:
+  - ask.md
+  - build.md
+  - explore.md
+  - general.md
+  - plan.md
+  - reviewer.md
+  - summary.md
+  - title.md
+  - worker.md

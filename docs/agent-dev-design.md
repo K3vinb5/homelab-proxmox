@@ -158,6 +158,12 @@ create or destroy infrastructure.
   fresh disk; `/home/agent/.t3/userdata` survives ordinary reboots.
 - OpenCode config selects provider `neuralwatt`, model `mimo-v2.6-pro`, and reads the API
   key from `{file:/home/agent/.config/opencode/neuralwatt.key}`.
+- The user OpenCode configuration includes global `AGENTS.md` and exactly nine custom
+  agents (`ask`, `build`, `explore`, `general`, `plan`, `reviewer`, `summary`, `title`,
+  `worker`) copied from the active desktop definitions, not backups. Ansible exclusively
+  manages the directory, removes unmanaged visible or hidden entries, and verifies exact
+  SHA256 content with trailing newlines preserved. This is configuration only: desktop
+  MCP servers, legacy `tools.yaml`, session databases and Connect identity stay out.
 - No KDE/Plasma, VNC, RDP or Xvfb route is part of this design.
 
 ## 6. Secrets
@@ -227,6 +233,10 @@ earlier results document the same behaviour before the teardown and redeploy.
 7. A real OpenCode request returned exact `PROVIDER_OK` (evidence 43).
 8. Zero failed services (evidence 42).
 9. Terraform plan exit 0, protection `true`, and secret scans 0 hits (evidence 44).
+10. The custom OpenCode agent pack has a genuine failing precondition (54), followed by
+    `ok=53 changed=5` then `ok=52 changed=0`, exact content verification at
+    `ok=33 changed=0`, and a real `--agent ask` request returning `AGENT_CONFIG_OK`
+    (55–58). Only T3 restarted; no VM reboot or data loss occurred.
 
 Rebuild-specific results (evidence 30–34): three guarded applies succeeded (`0/1/0`,
 `1/0/1` for only VM 100, `0/1/0`); the fresh VM had `ide3` only; that first boot stalled

@@ -22,6 +22,14 @@ T3 Connect is also enabled and live since 2026-12-09: the managed policy allows
 its managed path, the account link is approved, and the tunnel reports reachable
 with the relay running as a child of `t3code.service` (evidence 47, 50–52).
 
+On 2026-12-11 Ansible also installed the nine custom OpenCode agents (`ask`, `build`,
+`explore`, `general`, `plan`, `reviewer`, `summary`, `title`, `worker`) and the global
+`AGENTS.md`. The precheck failed on their absence (54), the first converge was
+`ok=53 changed=5 failed=0`, the second was `ok=52 changed=0 failed=0`, and exact
+set/content/mode verification passed at `ok=33 changed=0 failed=0` (55–57). A real
+`--agent ask` request returned `AGENT_CONFIG_OK` (58). Only T3 restarted; no VM reboot
+or data loss occurred.
+
 A normal `tools/terraform plan` on this deployed state must now report no changes. The
 create plan saved during the guided run is historical: never reapply it. Section 4 stays
 the rebuild procedure for an empty state, not a step to repeat now. The earlier
@@ -283,15 +291,14 @@ ANSIBLE_PLAYBOOK=ansible/playbooks/verify.yml tools/ansible.sh
 ANSIBLE_PLAYBOOK=ansible/playbooks/verify-gui.yml tools/ansible.sh
 ```
 
-Expected recaps (both observed on 2026-12-09, evidence 42 and 51):
+Current observed recaps:
 
-- `verify.yml`: `ok=27 changed=0 failed=0` on a freshly converged guest. It asserts
-  the standard kernel only, SSH key-only with no root login, active
-  LightDM/T3/guest agent, T3 listening only on `127.0.0.1:3773`, the managed file
-  modes, the pinned `cloudflared` `2026.10.4` binary, and a managed T3 Connect relay
-  (`relayClient.status=available`, `source=managed`, the exact managed
-  `executablePath`). It does not require `connect.enabled`, so it also passes on a
-  fresh, not-yet-enrolled VM.
+- `verify.yml`: `ok=33 changed=0 failed=0` (evidence 57). It asserts the standard
+  kernel only, SSH key-only with no root login, active LightDM/T3/guest agent, T3
+  listening only on `127.0.0.1:3773`, managed file modes, exactly nine custom
+  OpenCode agent definitions plus global instructions with matching SHA256 content,
+  and the pinned managed Connect relay. It does not require `connect.enabled`, so it
+  also passes on a fresh, not-yet-enrolled VM.
 - `verify-gui.yml`: `ok=31 changed=2 failed=0` because it does real work: it opens a
   terminal titled `HOMELAB_GUI_PROOF`, types a harmless
   `printf 'GUI_INPUT_OK'` with `xdotool`, captures the screen with `maim`, fetches
@@ -316,6 +323,17 @@ ssh -i secrets/private/agent-dev_ed25519 agent@192.168.1.211 \
 
 Expected output ends with exactly `PROVIDER_OK`. Do not add flags that dump
 configuration or environment.
+
+To prove a custom primary agent actually loads, the evidence-58 command was:
+
+```sh
+ssh -i secrets/private/agent-dev_ed25519 -o BatchMode=yes agent@192.168.1.211 \
+  'cd /home/agent && timeout 180 opencode run --standalone --archived \
+    --agent ask --model neuralwatt/deepseek-v4.1-flash#high \
+    "Reply with exactly AGENT_CONFIG_OK and nothing else." < /dev/null'
+```
+
+Expected output includes `> ask · deepseek-v4.1-flash` and exactly `AGENT_CONFIG_OK`.
 
 ## 6. Day-2 workflow
 

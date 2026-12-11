@@ -170,6 +170,11 @@ T3 runs as `t3code.service` under `agent`, `T3CODE_HOME=/home/agent/.t3`, bound 
 `--host 127.0.0.1 --port 3773`, with `OPENCODE_CONFIG=/etc/opencode/opencode.json` and a
 managed `/etc/t3code/policy.json`. OpenCode's config selects provider `neuralwatt`, model
 `mimo-v2.6-pro`, and reads its key through `{file:/home/agent/.config/opencode/neuralwatt.key}`.
+The user configuration also includes the global `~/.config/opencode/AGENTS.md` and exactly
+nine custom agent definitions (`ask`, `build`, `explore`, `general`, `plan`, `reviewer`,
+`summary`, `title`, `worker`). Ansible exclusively manages the `agents/` directory,
+including hidden-entry cleanup, and verification compares every managed file's SHA256 and
+mode. A real `--agent ask` provider request must return `AGENT_CONFIG_OK` (evidence 58).
 
 T3 Connect is enabled through the same managed policy (`limits.connect: true` and
 `clients: ["desktop", "local-browser", "remote"]`). The relay is the pinned Cloudflare
@@ -390,6 +395,12 @@ With T3 Connect enabled, `verify.yml` additionally asserts the pinned relay bina
 `executablePath`; the live guest passes it at `ok=27 changed=0` (evidence 51), and the
 enrolled server reports `linked=true`, `reachability.status=reachable` with the relay as a
 child of `t3code.service` (evidence 47, 50–52).
+
+The custom OpenCode agent pack has its own acceptance gate: the prechange verification
+failed on the missing directory (54), then Ansible converged twice (`ok=53 changed=5`,
+then `ok=52 changed=0`), exact content/mode verification passed at `ok=33 changed=0`,
+and a real `--agent ask` request returned `AGENT_CONFIG_OK` (55–58). No VM reboot was
+required.
 
 ## Operational boundary
 

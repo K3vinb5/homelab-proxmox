@@ -1,6 +1,6 @@
 # STATUS
 
-Last executed: 2026-12-09 (evidence 37–52). Branch `ansible-agent-dev`.
+Last executed: 2026-12-11 (evidence 54–61). Branch `master` after PR #1 merged `ansible-agent-dev`.
 Machine: desktop → Proxmox VE 9.2.41 `pve` at `https://192.168.1.210:8006/`.
 
 Current target: one Debian 13 `agent-dev` guest managed by Terraform for infrastructure,
@@ -20,6 +20,32 @@ the user's request (35–36), and redeployed from that empty state on 2026-12-09
 2026-11-26 first-boot stall remains historical: it did **not** recur on 2026-12-09, but
 it was never root-caused, so a fresh boot can still fail and must be diagnosed rather
 than retried blindly.
+
+## 2026-12-11 — Custom OpenCode agent pack (evidence 54–58)
+
+Ansible now installs the nine active custom agent definitions from the desktop (`ask`,
+`build`, `explore`, `general`, `plan`, `reviewer`, `summary`, `title`, `worker`) plus the
+global `AGENTS.md`. No backups, legacy `tools.yaml`, desktop MCP paths or credentials were
+copied. The `agents/` directory is wholly managed, including hidden entries; unmanaged
+entries are removed declaratively. Verification compares exact directory contents,
+SHA256 with trailing newlines preserved, ownership and modes.
+
+- **Precondition (54):** `verify.yml` correctly failed because
+  `/home/agent/.config/opencode/agents` did not exist: `ok=17 changed=0 failed=1`.
+- **Apply (55):** `tools/ansible.sh` returned `ok=53 changed=5 failed=0`: one
+  pre-existing `/etc/apt/sources.list` drift cleanup, the new directory, global
+  instructions, the nine-file agent task, and one T3 restart. No unmanaged agent entries
+  existed, no VM reboot occurred, and no user data was removed.
+- **Idempotency (56):** the same command returned `ok=52 changed=0 failed=0`.
+- **Verification (57):** `verify.yml` returned `ok=33 changed=0 failed=0`, proving the
+  exact nine-file set and byte-for-byte content. Independent visible reviews returned
+  FAIL on path/newline/hidden-entry defects; all were corrected before the final PASS.
+- **Runtime (58):** a real `--agent ask --model neuralwatt/deepseek-v4.1-flash#high`
+  request printed `> ask · deepseek-v4.1-flash` and exactly `AGENT_CONFIG_OK`, exit 0.
+- **Final formatting (59–61):** `git diff --cached --check` rejected a blank line at
+  EOF in `general.md`; after removing only that extra blank line, the final source was
+  reconverged (`changed=2`: file plus T3 restart), the next run returned `changed=0`,
+  and exact verification again returned `ok=33 changed=0 failed=0`.
 
 ## 2026-12-09 — T3 Connect enabled with a pinned relay (evidence 47, 49–52)
 
@@ -371,6 +397,7 @@ an explained-once, never-root-caused caveat; the 2026-12-09 boot did not need on
 | Terraform image/seed/VM/guards | Yes | Applied in place (22); plan exit 0 (24); guarded replacement once (30); full teardown then redeploy 3 added (36, 38–39) |
 | NoCloud seed (pycdlib, CIDATA) | Yes | Built, reopened and consumed on boot (22, 32, 40); fresh VM has `ide3` only (30, 40) |
 | Ansible Debian snapshot, kernel, XFCE, LightDM, OpenCode, T3 | Yes | Converged twice, `changed=0` (23–29); guided run `ok=54 changed=33` then `ok=46 changed=0` (40–41) |
+| Custom OpenCode agents and global instructions | Yes | Exact nine-file set/content/modes, hidden-entry enforcement, second run `changed=0`, real `--agent ask` returned `AGENT_CONFIG_OK` (54–58) |
 | Unified deploy and readiness scripts | Yes | Guided run used plan/apply/readiness end to end (38–41); wrapper preflight path exercised without apply (37) |
 | Secrets layout, controller environment, key handling | Yes | `sops filestatus`, exec-env presence check, key match, secret scans 0 hits (20, 37, 44) |
 | cloud-init schema/status on a booted guest | Yes | done + valid (22, 32, 40) |
@@ -546,3 +573,15 @@ not part of the current Ansible design.
   `T3 Connect desired link reconciled on startup` at 17:08:58, four tunnel
   registrations, reachable at 17:09:03; the earlier `not_linked` readings were
   premature, not a failure.
+- `54-agent-pack-precheck.log` — genuine prechange failure: missing custom agent
+  directory, `ok=17 changed=0 failed=1`.
+- `55-agent-pack-apply.log` — agent-pack apply `ok=53 changed=5 failed=0`, including
+  one T3 restart and the pre-existing APT-source drift cleanup.
+- `56-agent-pack-idempotency.log` — second converge `ok=52 changed=0 failed=0`.
+- `57-agent-pack-verify.log` — exact custom-agent directory/content/mode verification
+  plus the existing runtime checks: `ok=33 changed=0 failed=0`.
+- `58-custom-agent-provider.log` — real custom `ask` agent request, exit 0 with exact
+  `AGENT_CONFIG_OK` and the expected agent/model banner.
+- `59-agent-pack-final-59.log`, `60-agent-pack-final-60.log`,
+  `61-agent-pack-final-verify.log` — final EOF-normalized source converged
+  `changed=2`, then `changed=0`, with exact verification `ok=33 failed=0`.
