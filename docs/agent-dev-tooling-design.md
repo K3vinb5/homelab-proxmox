@@ -56,9 +56,9 @@ All downloaded artifacts use a committed URL and checksum. Existing exact packag
 | DeckCraft | 0.20.0 | `deckcraft-0.20.0-linux-x86_64.deb` | `523211d540a89bf9e9750ed08dfe5b00a35a7c33e8b0fba3175d542601be58b7` |
 | VectorCraft | 0.25.3 | `vectorcraft-0.25.3-linux-x86_64.deb` | `5f6833ad9c996fb77666905ea4dc7ac757a5915ad7a0992646601720d63e4ec4` |
 | AniCraft | 0.3.0 | `anicraft-0.3.0-linux-x86_64.deb` | `764c5950435a77f84322456edebbba76dd93e274bfce1e05e90a9ce247a28d08` |
-| MailCraft | 0.45.0 | `mailcraft-0.45.0-linux-x86_64.deb` | `85c6d08662c8b4fb9f5729f663d56949b6d1ece89c39d80288ce0496afe1e358` |
+| MailCraft | 0.17.1 | `mailcraft-0.17.1-linux-x86_64.deb` | `d1255ce0ae4a9ef4e0223ff844981cedb8ef0b6dcc49a49ac55c547045fe6ad2` |
 
-The eight ArtCraft apps are released under GitHub `storytold/<product>`; MailCraft is released under GitHub `ZIDAN44/mailcraft`. Exact URLs and checksums are pinned in `ansible/vars/craft.yml`. Install as `/opt/artcraft/<product>/<archive>`, create `/usr/local/bin/<product>` and `/usr/local/bin/<product>-cli` symlinks, then install the `.deb` with `dpkg -i` and require `apt-get -f install` to produce no dependency fixups.
+The eight ArtCraft apps are released under GitHub `storytold/<product>`; MailCraft is released under GitHub `UCSLabs/mailcraft`. Exact URLs and checksums are pinned in `ansible/vars/craft.yml`. Install as `/opt/artcraft/<product>/<archive>`, create `/usr/local/bin/<product>` and `/usr/local/bin/<product>-cli` symlinks, then install the `.deb` with `dpkg -i` and require `apt-get -f install` to produce no dependency fixups.
 
 ### Controller-visible tools and build dependencies
 

@@ -622,3 +622,12 @@ not part of the current Ansible design.
 - Added `repo-dependency-management` skill documenting dependency types, pinning,
   placement, install/verification wiring, secret handling, and PR discipline.
 - No guest apply or live `bw` authentication setup is included in this change.
+
+## 2026-12-11 Correct MailCraft package pin
+
+- Replaced the unrelated `ZIDAN44/mailcraft` `0.45.0` package with the actual
+  installed app lineage: `UCSLabs/mailcraft` `v0.17.1`,
+  `mailcraft-0.17.1-linux-x86_64.deb`, dpkg `0.17.1-1`, SHA256
+  `d1255ce0ae4a9ef4e0223ff844981cedb8ef0b6dcc49a49ac55c547045fe6ad2`.
+- Verified the official GitHub release digest and the downloaded Debian package
+  contents (`/usr/bin/mailcraft`, `/usr/bin/mailcraft-cli`).
