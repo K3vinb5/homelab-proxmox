@@ -585,3 +585,31 @@ not part of the current Ansible design.
 - `59-agent-pack-final-59.log`, `60-agent-pack-final-60.log`,
   `61-agent-pack-final-verify.log` — final EOF-normalized source converged
   `changed=2`, then `changed=0`, with exact verification `ok=33 failed=0`.
+
+## 2026-12-11 Agent tooling, skills, and ArtCraft implementation (unapplied)
+
+- Replaced `frontend-design` with `design-taste-frontend` in the repository and the
+  requested desktop `~/.agents/skills` copy. Upstream pin:
+  `Leonxlnx/taste-skill` commit `952435f63acece7d2fcb4b4d3c1786c1c43603e0`, MIT,
+  `skills/taste-skill` content copied byte-for-byte into
+  `ansible/files/skills/design-taste-frontend`.
+- Removed the OpenProject skill and all Go/OpenProject CLI work after scope reduction.
+- Added pinned `gh 2.100.0`, `tea 0.16.0`, `uv 0.13.9`, `bun 1.3.8`, nine exact
+  ArtCraft/MailCraft `.deb` packages, and the selected skill runtime packages through
+  Ansible task files. Existing exact ArtCraft versions are preserved; mismatches fail.
+- Migrated existing `gh` and `tea` auth files into `secrets/secrets.json` as SOPS
+  ciphertext-only values; OpenProject credentials were removed from the encrypted JSON.
+- Removed `NoNewPrivileges=true` from `ansible/files/t3code.service` and added a
+  verification assertion for the live service property.
+- Static checks passed after the final fixture comment wrap: `git diff --check`,
+  `bash -n tools/*.sh`, playbook syntax, yamllint, YAML parsing, new-file production lint,
+  taste-skill JSON and `.mjs` syntax, host/repo taste-skill parity, and an ArtCraft
+  decision fixture. The full playbook lint
+  has only the pre-existing 12 baseline findings (8 `no-relative-paths`, 3
+  `risky-shell-pipe`, 1 `no-handler`) and no new findings.
+- Upstream taste-skill browser tests were not completed: `frontmatter.mjs` needs an
+  optional local `yaml` package and `kit-clean.mjs` performs slow per-asset browser
+  renders; the run was stopped after partial output. Source JSON/Node syntax checks pass.
+- Not yet applied to `agent-dev`: no Ansible converge, no live CLI/package/skill checks,
+  and no second-run `changed=0` for this slice. The next gate is independent review,
+  then a feature branch/PR.

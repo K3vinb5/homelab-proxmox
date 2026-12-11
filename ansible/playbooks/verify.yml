@@ -288,6 +288,37 @@
           t3_connect_json.relayClient.executablePath | default('absent') }}.
         quiet: true
 
+    - name: Include the tooling CLI verification tasks
+      ansible.builtin.include_tasks: ../tasks/verify-tooling-cli.yml
+
+    - name: Include the ArtCraft package verification tasks
+      ansible.builtin.include_tasks: ../tasks/verify-craft.yml
+
+    - name: Include the machine-wide OpenCode skills verification
+      ansible.builtin.include_tasks: ../tasks/verify-skills.yml
+
+    # T3/OpenCode shells inherit this service property. It must stay disabled so the
+    # agent can exercise sudo/setuid workflows inside the disposable development VM.
+    - name: Read the T3 service NoNewPrivileges property
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=NoNewPrivileges
+          - --value
+          - t3code
+      register: t3_no_new_privileges
+      changed_when: false
+
+    - name: Require T3-launched shells to allow privilege transitions
+      ansible.builtin.assert:
+        that:
+          - t3_no_new_privileges.stdout | trim == 'no'
+        fail_msg: >-
+          t3code reports NoNewPrivileges={{ t3_no_new_privileges.stdout | trim }};
+          T3/OpenCode child shells would be unable to use sudo or setuid programs.
+        quiet: true
+
     - name: Summarise observed state
       ansible.builtin.debug:
         msg:

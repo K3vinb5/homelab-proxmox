@@ -1,0 +1,72 @@
+---
+# Pinned ArtCraft/MailCraft Debian release artifacts. Full official GitHub
+# release URLs and SHA256s come from docs/agent-dev-tooling-design.md and the
+# 2026-12-11 research report (three-way verified: release API digest,
+# SHA256SUMS.txt, independent download). Versions are quoted strings; upgrades
+# require a pin change in Git and never a floating `latest` release.
+#
+# `version` is the upstream release tag (drives the download URL);
+# `dpkg_version` is the exact dpkg version the .deb ships and the value
+# dpkg-query reports on the guest. An installed package at any other dpkg
+# version is a hard failure, never a silent downgrade or replacement.
+craft_deb_artifacts:
+  - name: filmcraft
+    version: "0.21.1"
+    dpkg_version: "0.21.1-1"
+    archive: filmcraft-0.21.1-linux-x86_64.deb
+    url: https://github.com/storytold/filmcraft/releases/download/v0.21.1/filmcraft-0.21.1-linux-x86_64.deb
+    sha256: 3644393db48d52ce300378ccbae477dd05d0c939b7503cd63b2c588aba8cba81
+  - name: photocraft
+    version: "0.24.4"
+    dpkg_version: "0.24.4-1"
+    archive: photocraft-0.24.4-linux-x86_64.deb
+    url: https://github.com/storytold/photocraft/releases/download/v0.24.4/photocraft-0.24.4-linux-x86_64.deb
+    sha256: 9931619ee6a8a76c42841610ec7c2c97ee9f681d91cd4e4fe07b79746fd40b57
+  - name: figcraft
+    version: "0.20.0"
+    dpkg_version: "0.20.0-1"
+    archive: figcraft-0.20.0-linux-x86_64.deb
+    url: https://github.com/storytold/figcraft/releases/download/v0.20.0/figcraft-0.20.0-linux-x86_64.deb
+    sha256: f828022e813801f990fc06b57f1392bb4cb12b0aeb11ba9a009c2be885701a98
+  - name: wordcraft
+    version: "0.21.0"
+    dpkg_version: "0.21.0-1"
+    archive: wordcraft-0.21.0-linux-x86_64.deb
+    url: https://github.com/storytold/wordcraft/releases/download/v0.21.0/wordcraft-0.21.0-linux-x86_64.deb
+    sha256: 139cc656e75fb1a4c945dece297877d0c24c09138f58e58a0431965ff4b7b356
+  - name: deckcraft
+    version: "0.20.0"
+    dpkg_version: "0.20.0-1"
+    archive: deckcraft-0.20.0-linux-x86_64.deb
+    url: https://github.com/storytold/deckcraft/releases/download/v0.20.0/deckcraft-0.20.0-linux-x86_64.deb
+    sha256: 523211d540a89bf9e9750ed08dfe5b00a35a7c33e8b0fba3175d542601be58b7
+  - name: gridcraft
+    version: "0.20.0"
+    dpkg_version: "0.20.0-1"
+    archive: gridcraft-0.20.0-linux-x86_64.deb
+    url: https://github.com/storytold/gridcraft/releases/download/v0.20.0/gridcraft-0.20.0-linux-x86_64.deb
+    sha256: d1ef4643993a770c53bb9b884550dd991c79ba7e8f41174750b8769c6c062958
+  - name: vectorcraft
+    version: "0.25.3"
+    dpkg_version: "0.25.3-1"
+    archive: vectorcraft-0.25.3-linux-x86_64.deb
+    url: https://github.com/storytold/vectorcraft/releases/download/v0.25.3/vectorcraft-0.25.3-linux-x86_64.deb
+    sha256: 5f6833ad9c996fb77666905ea4dc7ac757a5915ad7a0992646601720d63e4ec4
+  - name: anicraft
+    version: "0.3.0"
+    dpkg_version: "0.3.0-1"
+    archive: anicraft-0.3.0-linux-x86_64.deb
+    url: https://github.com/storytold/anicraft/releases/download/v0.3.0/anicraft-0.3.0-linux-x86_64.deb
+    sha256: 764c5950435a77f84322456edebbba76dd93e274bfce1e05e90a9ce247a28d08
+  - name: mailcraft
+    version: "0.45.0"
+    dpkg_version: "0.45.0-1"
+    archive: mailcraft-0.45.0-linux-x86_64.deb
+    url: https://github.com/ZIDAN44/mailcraft/releases/download/v0.45.0/mailcraft-0.45.0-linux-x86_64.deb
+    sha256: 85c6d08662c8b4fb9f5729f663d56949b6d1ece89c39d80288ce0496afe1e358
+
+# Verified .deb artifacts live under /opt/artcraft/<name>/; the /usr/local/bin
+# entries are the stable command-line interface and always point at the
+# executables the .deb owns in /usr/bin.
+craft_deb_root: /opt/artcraft
+craft_bin_dir: /usr/local/bin

@@ -1,0 +1,137 @@
+---
+# Read-only verification of the pinned ArtCraft/MailCraft Debian packages
+# (pins in ansible/vars/craft.yml, loaded by the included task itself).
+# Asserts, for all nine packages: the exact pinned dpkg version, the
+# /usr/local/bin/<name> and /usr/local/bin/<name>-cli symlinks to the packaged
+# /usr/bin executables, and a successful `<name>-cli --help`. Never changes the
+# guest; every command is marked changed_when: false.
+- name: Load the ArtCraft pins and paths
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir | dirname }}/vars/craft.yml"
+  tags: [always]
+
+- name: Verify the pinned ArtCraft Debian packages
+  block:
+    - name: Discover every ArtCraft artifact root entry
+      ansible.builtin.find:
+        paths: "{{ craft_deb_root }}"
+        file_type: any
+        recurse: false
+        hidden: true
+      register: craft_verify_root_entries
+      changed_when: false
+      failed_when: false
+
+    - name: Require the ArtCraft artifact root to contain only managed directories
+      ansible.builtin.assert:
+        that:
+          - item.isdir | default(false)
+          - item.path | basename in (craft_deb_artifacts | map(attribute='name') | list)
+        fail_msg: >-
+          {{ craft_deb_root }} contains unmanaged entry
+          {{ item.path | basename }}; ArtCraft artifacts are exact-set managed.
+        quiet: true
+      loop: "{{ craft_verify_root_entries.files | default([]) }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+
+    - name: Discover every file below the ArtCraft artifact root
+      ansible.builtin.find:
+        paths: "{{ craft_deb_root }}"
+        file_type: file
+        recurse: true
+        hidden: true
+      register: craft_verify_artifact_files
+      changed_when: false
+      failed_when: false
+
+    - name: Require every ArtCraft artifact file to be its pinned archive
+      ansible.builtin.assert:
+        that:
+          - >-
+            item.path | basename ==
+            (craft_deb_artifacts | selectattr('name', 'equalto', item.path | dirname | basename)
+            | map(attribute='archive') | first)
+        fail_msg: >-
+          Stale or unmanaged ArtCraft artifact file {{ item.path }}; each managed
+          directory may contain only its pinned archive.
+        quiet: true
+      loop: "{{ craft_verify_artifact_files.files | default([]) }}"
+      loop_control:
+        label: "{{ item.path | dirname | basename }}/{{ item.path | basename }}"
+
+    - name: Read the installed dpkg version of every pinned Craft package
+      ansible.builtin.command:
+        argv:
+          - dpkg-query
+          - -W
+          - -f=${Version}
+          - "{{ item.name }}"
+      loop: "{{ craft_deb_artifacts }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: craft_verify_dpkg
+      changed_when: false
+      failed_when: false
+
+    - name: Require every pinned Craft dpkg version
+      ansible.builtin.assert:
+        that:
+          - item.rc == 0
+          - item.stdout == item.item.dpkg_version
+        fail_msg: >-
+          {{ item.item.name }} dpkg version is {{ item.stdout | default('(uninstalled)') | quote }},
+          expected the pinned {{ item.item.dpkg_version | quote }}.
+        quiet: true
+      loop: "{{ craft_verify_dpkg.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Stat every Craft /usr/local/bin symlink
+      ansible.builtin.stat:
+        path: "{{ craft_bin_dir }}/{{ item.0.name }}{{ item.1 }}"
+        follow: false
+      loop: "{{ craft_deb_artifacts | product(['', '-cli']) | list }}"
+      loop_control:
+        label: "{{ item.0.name }}{{ item.1 }}"
+      register: craft_verify_links
+      changed_when: false
+
+    - name: Require every Craft /usr/local/bin symlink to its packaged executable
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.islnk
+          - item.stat.lnk_source == '/usr/bin/' ~ item.item.0.name ~ item.item.1
+        fail_msg: >-
+          {{ craft_bin_dir }}/{{ item.item.0.name }}{{ item.item.1 }} is missing or
+          does not link to /usr/bin/{{ item.item.0.name }}{{ item.item.1 }}.
+        quiet: true
+      loop: "{{ craft_verify_links.results }}"
+      loop_control:
+        label: "{{ item.item.0.name }}{{ item.item.1 }}"
+
+    - name: Run every Craft CLI help command
+      ansible.builtin.command:
+        argv:
+          - "{{ craft_bin_dir }}/{{ item.name }}-cli"
+          - --help
+      loop: "{{ craft_deb_artifacts }}"
+      loop_control:
+        label: "{{ item.name }}-cli --help"
+      register: craft_verify_help
+      changed_when: false
+      failed_when: false
+
+    - name: Require every Craft CLI help command to succeed
+      ansible.builtin.assert:
+        that:
+          - item.rc == 0
+        fail_msg: >-
+          {{ item.item.name }}-cli --help exited {{ item.rc }}.
+          stdout: {{ item.stdout | default('') | quote }}
+          stderr: {{ item.stderr | default('') | quote }}
+        quiet: true
+      loop: "{{ craft_verify_help.results }}"
+      loop_control:
+        label: "{{ item.item.name }}-cli --help"

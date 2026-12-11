@@ -1,0 +1,75 @@
+---
+# Pinned general user tools and skill runtime packages for the Debian 13 guest.
+# Every artifact URL and SHA256 is fixed (docs/agent-dev-tooling-design.md); no
+# deployment step resolves a floating release. Install roots are versioned under
+# /opt with explicit /usr/local/bin symlinks, matching the OpenCode/T3 layout.
+#
+# Loaded by ansible/tasks/tooling-cli.yml and ansible/tasks/verify-tooling-cli.yml
+# through include_vars; playbooks may also list it in vars_files.
+
+tooling_cli_opt_root: /opt
+tooling_cli_bin_dir: /usr/local/bin
+tooling_cli_stage_dir: /var/tmp
+tooling_cli_tool_owner: root
+tooling_cli_tool_group: root
+
+gh_version: "2.100.0"
+gh_archive: "gh_{{ gh_version }}_linux_amd64.tar.gz"
+gh_url: "https://github.com/cli/cli/releases/download/v{{ gh_version }}/{{ gh_archive }}"
+gh_sha256: "e4d4bb4498e8d007abe545b6568926793ace1b6447da598294a610018cb164be"
+gh_install_dir: "{{ tooling_cli_opt_root }}/gh-{{ gh_version }}"
+gh_binary: "{{ gh_install_dir }}/bin/gh"
+
+tea_version: "0.16.0"
+tea_artifact: "tea-{{ tea_version }}-linux-amd64"
+tea_url: "https://gitea.com/gitea/tea/releases/download/v{{ tea_version }}/{{ tea_artifact }}"
+tea_sha256: "9c142c8a0b31485eea2387031c1c404f12b7141075eb4ffbd7ced49441590636"
+tea_install_dir: "{{ tooling_cli_opt_root }}/tea-{{ tea_version }}"
+tea_binary: "{{ tea_install_dir }}/tea"
+
+uv_version: "0.13.9"
+uv_archive: "uv-x86_64-unknown-linux-gnu.tar.gz"
+uv_url: "https://github.com/astral-sh/uv/releases/download/{{ uv_version }}/{{ uv_archive }}"
+uv_sha256: "a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5"
+uv_install_dir: "{{ tooling_cli_opt_root }}/uv-{{ uv_version }}"
+uv_binary: "{{ uv_install_dir }}/uv"
+
+bun_version: "1.3.8"
+bun_archive: "bun-linux-x64.zip"
+bun_url: "https://github.com/oven-sh/bun/releases/download/bun-v{{ bun_version }}/{{ bun_archive }}"
+bun_sha256: "0322b17f0722da76a64298aad498225aedcbf6df1008a1dee45e16ecb226a3f1"
+bun_install_dir: "{{ tooling_cli_opt_root }}/bun-{{ bun_version }}"
+bun_binary: "{{ bun_install_dir }}/bun"
+
+# Symlink name -> versioned binary. Verification asserts both ends of every pair.
+tooling_cli_symlinks:
+  - name: gh
+    src: "{{ gh_binary }}"
+  - name: tea
+    src: "{{ tea_binary }}"
+  - name: uv
+    src: "{{ uv_binary }}"
+  - name: bun
+    src: "{{ bun_binary }}"
+
+# Skill runtime packages for the managed skill trees (ImageMagick, Python YAML
+# bindings, curl, jq, git, bash, and unzip for the Bun release zip). Node 22+ and
+# Chromium for design-taste-frontend remain open runtime dependencies and are
+# deliberately not installed here. Go and OpenProject CLI are out of scope.
+tooling_cli_skill_packages:
+  - imagemagick
+  - python3-yaml
+  - curl
+  - jq
+  - git
+  - bash
+  - unzip
+
+# Only these two credentials are restored, from controller environment values
+# exported by tools/with-secrets.sh (SOPS). Values are never logged or committed.
+tooling_cli_config_owner: agent
+tooling_cli_config_group: agent
+tooling_cli_gh_config_dir: /home/agent/.config/gh
+tooling_cli_gh_config_path: "{{ tooling_cli_gh_config_dir }}/hosts.yml"
+tooling_cli_tea_config_dir: /home/agent/.config/tea
+tooling_cli_tea_config_path: "{{ tooling_cli_tea_config_dir }}/config.yml"

@@ -1,0 +1,81 @@
+---
+- name: Install the machine-wide OpenCode skills
+  vars:
+    opencode_skills_source_root: "{{ playbook_dir | dirname }}/files/skills"
+    opencode_skills_target_root: /etc/opencode/skills
+    opencode_skills_owner: root
+    opencode_skills_group: root
+  block:
+    - name: Index the managed OpenCode skill sources on the controller
+      ansible.builtin.find:
+        paths: "{{ opencode_skills_source_root }}"
+        file_type: any
+        recurse: true
+        hidden: true
+      register: opencode_skill_source_entries
+      delegate_to: localhost
+      become: false
+      changed_when: false
+
+    - name: Require only regular files and directories in the skill sources
+      ansible.builtin.assert:
+        that:
+          - item.isdir or item.isreg
+        fail_msg: "Unsupported OpenCode skill source entry: {{ item.path }}"
+        quiet: true
+      loop: "{{ opencode_skill_source_entries.files }}"
+      loop_control:
+        label: "{{ item.path | replace(opencode_skills_source_root ~ '/', '') }}"
+
+    - name: Build the expected OpenCode skill path manifest
+      ansible.builtin.set_fact:
+        opencode_skill_expected_paths: >-
+          {{ opencode_skill_source_entries.files | map(attribute='path') |
+          map('replace', opencode_skills_source_root ~ '/', '') | sort }}
+
+    - name: Ensure the machine-wide OpenCode skill directory exists
+      ansible.builtin.file:
+        path: "{{ opencode_skills_target_root }}"
+        state: directory
+        owner: "{{ opencode_skills_owner }}"
+        group: "{{ opencode_skills_group }}"
+        mode: "0755"
+
+    - name: Ensure the managed OpenCode skill directories exist
+      ansible.builtin.file:
+        path: "{{ opencode_skills_target_root }}/{{ item.path | replace(opencode_skills_source_root ~ '/', '') }}"
+        state: directory
+        owner: "{{ opencode_skills_owner }}"
+        group: "{{ opencode_skills_group }}"
+        mode: "{{ item.mode }}"
+      loop: "{{ opencode_skill_source_entries.files | selectattr('isdir') | list }}"
+      loop_control:
+        label: "{{ item.path | replace(opencode_skills_source_root ~ '/', '') }}"
+
+    - name: Install the managed OpenCode skill files with source modes
+      ansible.builtin.copy:
+        src: "{{ item.path }}"
+        dest: "{{ opencode_skills_target_root }}/{{ item.path | replace(opencode_skills_source_root ~ '/', '') }}"
+        owner: "{{ opencode_skills_owner }}"
+        group: "{{ opencode_skills_group }}"
+        mode: "{{ item.mode }}"
+      loop: "{{ opencode_skill_source_entries.files | selectattr('isreg') | list }}"
+      loop_control:
+        label: "{{ item.path | replace(opencode_skills_source_root ~ '/', '') }}"
+
+    - name: Discover every installed OpenCode skill entry
+      ansible.builtin.find:
+        paths: "{{ opencode_skills_target_root }}"
+        file_type: any
+        recurse: true
+        hidden: true
+      register: opencode_skill_installed_entries
+
+    - name: Remove unmanaged OpenCode skill entries
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ opencode_skill_installed_entries.files }}"
+      loop_control:
+        label: "{{ item.path | replace(opencode_skills_target_root ~ '/', '') }}"
+      when: (item.path | replace(opencode_skills_target_root ~ '/', '')) not in opencode_skill_expected_paths

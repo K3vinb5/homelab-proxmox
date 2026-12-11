@@ -1,0 +1,177 @@
+---
+# Install the pinned user tools (gh, tea, uv, bun), skill runtime packages, and
+# the two restored CLI credentials. Include from agent-dev.yml:
+#   - name: Include the pinned tooling CLI tasks
+#     ansible.builtin.include_tasks: ../tasks/tooling-cli.yml
+#
+# Section tags (tooling-cli-packages / tooling-cli-tools / tooling-cli-config)
+# exist so offline fixture runs can execute any subset of these real tasks
+# against overridden paths; an untagged converge runs everything.
+
+- name: Load the tooling CLI pins and paths
+  ansible.builtin.include_vars:
+    file: "{{ playbook_dir | dirname }}/vars/tooling-cli.yml"
+  tags: [always]
+
+- name: Install the tooling CLI skill runtime packages
+  tags: [tooling-cli-packages]
+  block:
+    - name: Install the skill runtime packages
+      ansible.builtin.apt:
+        name: "{{ tooling_cli_skill_packages }}"
+        state: present
+      register: tooling_cli_package_install
+      until: tooling_cli_package_install is succeeded
+      retries: 3
+      delay: 10
+
+- name: Install the pinned tooling CLI binaries
+  tags: [tooling-cli-tools]
+  block:
+    - name: Ensure the pinned tool install directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ tooling_cli_tool_owner }}"
+        group: "{{ tooling_cli_tool_group }}"
+        mode: "0755"
+      loop:
+        - "{{ gh_install_dir }}"
+        - "{{ tea_install_dir }}"
+        - "{{ uv_install_dir }}"
+        - "{{ bun_install_dir }}"
+
+    # force: false keeps a converge from re-fetching the artifacts; with checksum
+    # set the module still hashes the local copy and re-downloads on mismatch.
+    - name: Download the pinned gh archive
+      ansible.builtin.get_url:
+        url: "{{ gh_url }}"
+        dest: "{{ tooling_cli_stage_dir }}/{{ gh_archive }}"
+        owner: "{{ tooling_cli_tool_owner }}"
+        group: "{{ tooling_cli_tool_group }}"
+        mode: "0644"
+        checksum: "sha256:{{ gh_sha256 }}"
+        force: false
+
+    - name: Download the pinned uv archive
+      ansible.builtin.get_url:
+        url: "{{ uv_url }}"
+        dest: "{{ tooling_cli_stage_dir }}/{{ uv_archive }}"
+        owner: "{{ tooling_cli_tool_owner }}"
+        group: "{{ tooling_cli_tool_group }}"
+        mode: "0644"
+        checksum: "sha256:{{ uv_sha256 }}"
+        force: false
+
+    - name: Download the pinned Bun archive
+      ansible.builtin.get_url:
+        url: "{{ bun_url }}"
+        dest: "{{ tooling_cli_stage_dir }}/{{ bun_archive }}"
+        owner: "{{ tooling_cli_tool_owner }}"
+        group: "{{ tooling_cli_tool_group }}"
+        mode: "0644"
+        checksum: "sha256:{{ bun_sha256 }}"
+        force: false
+
+    - name: Download the pinned tea binary
+      ansible.builtin.get_url:
+        url: "{{ tea_url }}"
+        dest: "{{ tea_binary }}"
+        owner: "{{ tooling_cli_tool_owner }}"
+        group: "{{ tooling_cli_tool_group }}"
+        mode: "0755"
+        checksum: "sha256:{{ tea_sha256 }}"
+        force: false
+
+    # Layouts are fixed by the pinned archives: gh_2.100.0_linux_amd64/bin/gh and
+    # uv-x86_64-unknown-linux-gnu/uv sit one level down, bun-linux-x64/ is junked
+    # flat by unzip -j. creates: makes a repeated converge a no-op.
+    - name: Install the pinned gh tree
+      ansible.builtin.unarchive:
+        src: "{{ tooling_cli_stage_dir }}/{{ gh_archive }}"
+        dest: "{{ gh_install_dir }}"
+        remote_src: true
+        extra_opts:
+          - --strip-components=1
+        creates: "{{ gh_binary }}"
+
+    - name: Install the pinned uv tree
+      ansible.builtin.unarchive:
+        src: "{{ tooling_cli_stage_dir }}/{{ uv_archive }}"
+        dest: "{{ uv_install_dir }}"
+        remote_src: true
+        extra_opts:
+          - --strip-components=1
+        creates: "{{ uv_binary }}"
+
+    - name: Install the pinned Bun tree
+      ansible.builtin.unarchive:
+        src: "{{ tooling_cli_stage_dir }}/{{ bun_archive }}"
+        dest: "{{ bun_install_dir }}"
+        remote_src: true
+        extra_opts:
+          - -j
+        creates: "{{ bun_binary }}"
+
+    - name: Link the pinned tools into PATH
+      ansible.builtin.file:
+        src: "{{ item.src }}"
+        dest: "{{ tooling_cli_bin_dir }}/{{ item.name }}"
+        state: link
+        force: true
+      loop: "{{ tooling_cli_symlinks }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+- name: Restore the gh and tea credentials
+  tags: [tooling-cli-config]
+  block:
+    # tools/with-secrets.sh decrypts secrets/secrets.json on the desktop and
+    # exposes exactly these two values in this controller process. Nothing else
+    # is read here, and no task prints a payload.
+    - name: Read the gh and tea configuration payloads from the controller environment (never logged)
+      ansible.builtin.set_fact:
+        tooling_cli_env_payloads:
+          gh: "{{ lookup('ansible.builtin.env', 'GH_HOSTS_YAML_BASE64') }}"
+          tea: "{{ lookup('ansible.builtin.env', 'TEA_CONFIG_YAML_BASE64') }}"
+      no_log: true
+
+    - name: Require both configuration payloads to be present
+      ansible.builtin.assert:
+        that:
+          - tooling_cli_env_payloads.gh | default('') | length > 0
+          - tooling_cli_env_payloads.tea | default('') | length > 0
+        fail_msg: >-
+          GH_HOSTS_YAML_BASE64 and TEA_CONFIG_YAML_BASE64 must be non-empty in
+          the controller environment
+        quiet: true
+      no_log: true
+
+    - name: Ensure the gh and tea configuration directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ tooling_cli_config_owner }}"
+        group: "{{ tooling_cli_config_group }}"
+        mode: "0700"
+      loop:
+        - "{{ tooling_cli_gh_config_dir }}"
+        - "{{ tooling_cli_tea_config_dir }}"
+
+    - name: Restore the gh hosts.yml (never logged)
+      ansible.builtin.copy:
+        content: "{{ tooling_cli_env_payloads.gh | b64decode }}"
+        dest: "{{ tooling_cli_gh_config_path }}"
+        owner: "{{ tooling_cli_config_owner }}"
+        group: "{{ tooling_cli_config_group }}"
+        mode: "0600"
+      no_log: true
+
+    - name: Restore the tea config.yml (never logged)
+      ansible.builtin.copy:
+        content: "{{ tooling_cli_env_payloads.tea | b64decode }}"
+        dest: "{{ tooling_cli_tea_config_path }}"
+        owner: "{{ tooling_cli_config_owner }}"
+        group: "{{ tooling_cli_config_group }}"
+        mode: "0600"
+      no_log: true

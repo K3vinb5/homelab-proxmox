@@ -1,0 +1,98 @@
+---
+- name: Verify the machine-wide OpenCode skills
+  vars:
+    opencode_skills_source_root: "{{ playbook_dir | dirname }}/files/skills"
+    opencode_skills_target_root: /etc/opencode/skills
+    opencode_skills_owner: root
+    opencode_skills_group: root
+    opencode_skill_names:
+      - design-taste-frontend
+      - gitea
+      - image-manipulation-image-magick
+      - opencode-plugin-api
+      - skill-creator
+  block:
+    - name: Index the expected OpenCode skill sources on the controller
+      ansible.builtin.find:
+        paths: "{{ opencode_skills_source_root }}"
+        file_type: any
+        recurse: true
+        hidden: true
+      register: opencode_skill_verify_source_entries
+      delegate_to: localhost
+      become: false
+      changed_when: false
+
+    - name: Build the expected OpenCode skill verification manifest
+      ansible.builtin.set_fact:
+        opencode_skill_verify_expected_paths: >-
+          {{ opencode_skill_verify_source_entries.files | map(attribute='path') |
+          map('replace', opencode_skills_source_root ~ '/', '') | sort }}
+
+    - name: Stat the machine-wide OpenCode skill directory
+      ansible.builtin.stat:
+        path: "{{ opencode_skills_target_root }}"
+      register: opencode_skill_verify_root
+
+    - name: Discover the top-level OpenCode skill directories
+      ansible.builtin.find:
+        paths: "{{ opencode_skills_target_root }}"
+        file_type: any
+        recurse: false
+        hidden: true
+      register: opencode_skill_verify_top_level
+
+    - name: Discover every installed OpenCode skill entry for verification
+      ansible.builtin.find:
+        paths: "{{ opencode_skills_target_root }}"
+        file_type: any
+        recurse: true
+        hidden: true
+      register: opencode_skill_verify_installed_entries
+
+    - name: Require the exact OpenCode skill root and entry set
+      ansible.builtin.assert:
+        that:
+          - opencode_skill_verify_root.stat.exists
+          - opencode_skill_verify_root.stat.isdir
+          - opencode_skill_verify_root.stat.mode == "0755"
+          - opencode_skill_verify_root.stat.pw_name == opencode_skills_owner
+          - opencode_skill_verify_root.stat.gr_name == opencode_skills_group
+          - >-
+            (opencode_skill_verify_top_level.files | map(attribute='path') |
+            map('basename') | sort) == (opencode_skill_names | sort)
+          - >-
+            (opencode_skill_verify_installed_entries.files | map(attribute='path') |
+            map('replace', opencode_skills_target_root ~ '/', '') | sort) ==
+            opencode_skill_verify_expected_paths
+        fail_msg: The machine-wide OpenCode skill root or exact five-skill tree is incorrect
+        quiet: true
+
+    - name: Stat every managed OpenCode skill entry
+      ansible.builtin.stat:
+        path: "{{ opencode_skills_target_root }}/{{ item.path | replace(opencode_skills_source_root ~ '/', '') }}"
+        checksum_algorithm: sha256
+      loop: "{{ opencode_skill_verify_source_entries.files }}"
+      loop_control:
+        label: "{{ item.path | replace(opencode_skills_source_root ~ '/', '') }}"
+      register: opencode_skill_verify_entry_stats
+
+    - name: Require exact OpenCode skill types, ownership, modes and contents
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == opencode_skills_owner
+          - item.stat.gr_name == opencode_skills_group
+          - item.stat.mode == item.item.mode
+          - item.stat.isdir == item.item.isdir
+          - item.stat.isreg == item.item.isreg
+          - item.stat.islnk == item.item.islnk
+          - >-
+            (not item.item.isreg) or
+            (item.stat.checksum ==
+            (lookup('ansible.builtin.file', item.item.path, rstrip=False) | hash('sha256')))
+        fail_msg: "OpenCode skill entry differs from its source: {{ item.item.path }}"
+        quiet: true
+      loop: "{{ opencode_skill_verify_entry_stats.results }}"
+      loop_control:
+        label: "{{ item.item.path | replace(opencode_skills_source_root ~ '/', '') }}"
